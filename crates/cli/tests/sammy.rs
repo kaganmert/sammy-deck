@@ -1,10 +1,9 @@
 //! The `sammy` command, run as a real process against a fake Monitor.
 
 use std::io::Write;
-use std::net::UdpSocket;
 use std::process::{Command, Output, Stdio};
 
-use sammy_deck_fake_monitor::{FakeMonitor, Options};
+use sammy_deck_fake_monitor::{FakeMonitor, Options, unused_mdns_port};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -21,14 +20,9 @@ struct Sammy {
 
 impl Sammy {
     fn new() -> Self {
-        let mdns_port = UdpSocket::bind(("127.0.0.1", 0))
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
         Self {
             config: TempDir::new().unwrap(),
-            mdns_port,
+            mdns_port: unused_mdns_port(),
         }
     }
 
@@ -304,7 +298,7 @@ async fn discover_marks_the_monitors_this_computer_is_paired_with() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn discover_marks_a_device_that_is_not_a_smart_monitor_as_untested() {
+async fn discover_marks_a_samsung_tv_as_untested() {
     let sammy = Sammy::new();
     let _tv = FakeMonitor::start(Options {
         name: "Living Room".to_owned(),
@@ -451,4 +445,40 @@ async fn brightness_follows_a_monitor_that_moved_to_another_address() {
     let output = sammy.run(&["brightness"]);
 
     assert_eq!(stdout(&output), "Desk: 31\n");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pair_without_an_address_pairs_with_none_when_the_answer_is_not_one_of_the_choices() {
+    let sammy = Sammy::new();
+    let desk = sammy.announced("Desk", "uuid:1", 25).await;
+    let window = sammy.announced("Window", "uuid:2", 25).await;
+
+    let output = sammy.run_answering(&["pair"], "3\n");
+
+    assert_eq!(
+        (output.status.code(), desk.is_paired(), window.is_paired()),
+        (Some(1), false, false)
+    );
+}
+
+#[test]
+fn the_ports_of_a_fake_monitor_are_only_accepted_together_with_its_address() {
+    let output = Sammy::new().run(&["pair", "--ip-control-port", "1516"]);
+
+    assert_eq!(output.status.code(), Some(2));
+}
+
+#[test]
+fn an_mdns_port_that_is_not_a_port_is_refused_instead_of_searching_the_real_network() {
+    let output = Sammy::new()
+        .command(&["discover"])
+        .env("SAMMY_DECK_MDNS_PORT", "not-a-port")
+        .output()
+        .unwrap();
+
+    assert_eq!(
+        stderr(&output),
+        "sammy: could not search the local network for Monitors: \
+         SAMMY_DECK_MDNS_PORT is set to \"not-a-port\", which is not a port number\n"
+    );
 }

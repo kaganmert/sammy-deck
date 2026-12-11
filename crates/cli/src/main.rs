@@ -46,9 +46,9 @@ enum Command {
         /// IP address or host name of the Monitor, for when it is not found
         host: Option<String>,
         // Only a fake Monitor listens anywhere but the standard ports.
-        #[arg(long, hide = true, default_value_t = Address::IP_CONTROL_PORT)]
+        #[arg(long, hide = true, requires = "host", default_value_t = Address::IP_CONTROL_PORT)]
         ip_control_port: u16,
-        #[arg(long, hide = true, default_value_t = Address::DEVICE_INFO_PORT)]
+        #[arg(long, hide = true, requires = "host", default_value_t = Address::DEVICE_INFO_PORT)]
         device_info_port: u16,
     },
     /// List the Monitors this computer is paired with
@@ -152,10 +152,7 @@ async fn pair(store: &PairingStore, address: Address, as_json: bool) -> Result<E
 }
 
 async fn discover(store: &PairingStore, as_json: bool) -> Result<ExitCode> {
-    let found = store.discovery().monitors().await?;
-    let paired = store.monitors()?;
-    let is_paired =
-        |monitor: &DiscoveredMonitor| paired.iter().any(|known| known.id == monitor.info.id);
+    let found = store.discover().await?;
     if as_json {
         let reports = found.iter().map(|monitor| {
             json!({
@@ -163,7 +160,7 @@ async fn discover(store: &PairingStore, as_json: bool) -> Result<ExitCode> {
                 "name": monitor.info.name,
                 "model": monitor.info.model,
                 "host": monitor.address.host,
-                "paired": is_paired(monitor),
+                "paired": monitor.paired,
                 "smart_monitor": monitor.info.is_smart_monitor(),
             })
         });
@@ -172,14 +169,8 @@ async fn discover(store: &PairingStore, as_json: bool) -> Result<ExitCode> {
         println!("No Monitors found. {NOTHING_FOUND_ADVICE}");
     } else {
         for monitor in &found {
-            let mut line = summary(monitor);
-            if is_paired(monitor) {
-                line.push_str("  paired");
-            }
-            if !monitor.info.is_smart_monitor() {
-                line.push_str("  untested: not a smart monitor");
-            }
-            println!("{line}");
+            let paired = if monitor.paired { "  paired" } else { "" };
+            println!("{}{paired}", summary(monitor));
         }
     }
     Ok(ExitCode::SUCCESS)
@@ -189,15 +180,12 @@ async fn discover(store: &PairingStore, as_json: bool) -> Result<ExitCode> {
 /// on the network this computer is not paired with yet, or the one the user
 /// picks when there are several.
 async fn unpaired_monitor_on_the_network(store: &PairingStore) -> Result<Address> {
-    let found = store.discovery().monitors().await?;
+    let found = store.discover().await?;
     if found.is_empty() {
         bail!("no Monitors found. {NOTHING_FOUND_ADVICE}");
     }
-    let paired = store.monitors()?;
-    let unpaired: Vec<&DiscoveredMonitor> = found
-        .iter()
-        .filter(|monitor| paired.iter().all(|known| known.id != monitor.info.id))
-        .collect();
+    let unpaired: Vec<&DiscoveredMonitor> =
+        found.iter().filter(|monitor| !monitor.paired).collect();
     match unpaired.as_slice() {
         [] => {
             let names: Vec<&str> = found
@@ -241,9 +229,15 @@ fn asked_which(candidates: &[&DiscoveredMonitor]) -> Result<Address> {
         })
 }
 
+/// One line that tells a found Monitor from the others.
 fn summary(monitor: &DiscoveredMonitor) -> String {
+    let untested = if monitor.info.is_smart_monitor() {
+        ""
+    } else {
+        "  untested: not a smart monitor"
+    };
     format!(
-        "{}  ({}, {})",
+        "{}  ({}, {}){untested}",
         monitor.info.name, monitor.info.model, monitor.address.host
     )
 }

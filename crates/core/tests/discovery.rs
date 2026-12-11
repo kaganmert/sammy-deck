@@ -4,24 +4,15 @@
 //! Every test announces on a port of its own, so it sees neither the fake
 //! Monitors of other tests nor the real Monitors on the developer's network.
 
-use std::net::UdpSocket;
 use std::time::Duration;
 
 use sammy_deck_core::{
     Address, DiscoveredMonitor, Discovery, Error, MonitorInfo, PairingStore, SecretsFile,
 };
-use sammy_deck_fake_monitor::{Certificate, FakeMonitor, Options};
+use sammy_deck_fake_monitor::{Certificate, FakeMonitor, Options, unused_mdns_port};
 use tempfile::TempDir;
 
 const WAIT: Duration = Duration::from_secs(5);
-
-fn free_mdns_port() -> u16 {
-    UdpSocket::bind(("127.0.0.1", 0))
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
 
 fn address_of(monitor: &FakeMonitor) -> Address {
     Address {
@@ -62,15 +53,16 @@ fn names(found: &[DiscoveredMonitor]) -> Vec<&str> {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_monitor_on_the_network_is_found_with_its_identity_and_address() {
-    let port = free_mdns_port();
+    let port = unused_mdns_port();
     let monitor = FakeMonitor::start(Options {
         mdns_port: Some(port),
         ..Options::default()
     })
     .await
     .unwrap();
+    let dir = TempDir::new().unwrap();
 
-    let found = Discovery::new().mdns_port(port).monitors().await.unwrap();
+    let found = store_in(&dir, port).discover().await.unwrap();
 
     assert_eq!(
         found,
@@ -81,24 +73,44 @@ async fn a_monitor_on_the_network_is_found_with_its_identity_and_address() {
                 model: "LS27C902PAUXUF".to_owned(),
             },
             address: address_of(&monitor),
+            paired: false,
         }]
     );
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_monitor_found_on_the_network_is_marked_when_this_computer_is_paired_with_it() {
+    let port = unused_mdns_port();
+    let desk = announced(port, "Desk", "uuid:1", 25).await;
+    let _window = announced(port, "Window", "uuid:2", 25).await;
+    let dir = TempDir::new().unwrap();
+    let store = store_in(&dir, port);
+    store.pair(address_of(&desk), WAIT).await.unwrap();
+
+    let found = store.discover().await.unwrap();
+
+    let paired: Vec<(&str, bool)> = found
+        .iter()
+        .map(|monitor| (monitor.info.name.as_str(), monitor.paired))
+        .collect();
+    assert_eq!(paired, [("Desk", true), ("Window", false)]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn every_monitor_on_the_network_is_found_and_listed_by_name() {
-    let port = free_mdns_port();
+    let port = unused_mdns_port();
     let _window = announced(port, "Window", "uuid:1", 25).await;
     let _desk = announced(port, "Desk", "uuid:2", 25).await;
+    let dir = TempDir::new().unwrap();
 
-    let found = Discovery::new().mdns_port(port).monitors().await.unwrap();
+    let found = store_in(&dir, port).discover().await.unwrap();
 
     assert_eq!(names(&found), ["Desk", "Window"]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_paired_monitor_that_moved_is_controlled_at_its_new_address() {
-    let port = free_mdns_port();
+    let port = unused_mdns_port();
     let mut monitor = announced(port, "Desk", "uuid:1", 31).await;
     let dir = TempDir::new().unwrap();
     let store = store_in(&dir, port);
@@ -112,7 +124,7 @@ async fn a_paired_monitor_that_moved_is_controlled_at_its_new_address() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_new_address_of_a_monitor_that_moved_is_remembered() {
-    let port = free_mdns_port();
+    let port = unused_mdns_port();
     let mut monitor = announced(port, "Desk", "uuid:1", 31).await;
     let dir = TempDir::new().unwrap();
     let store = store_in(&dir, port);
@@ -127,7 +139,7 @@ async fn the_new_address_of_a_monitor_that_moved_is_remembered() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_client_says_where_it_found_a_monitor_that_moved() {
-    let port = free_mdns_port();
+    let port = unused_mdns_port();
     let mut monitor = announced(port, "Desk", "uuid:1", 31).await;
     let dir = TempDir::new().unwrap();
     let store = store_in(&dir, port);
@@ -142,7 +154,7 @@ async fn a_client_says_where_it_found_a_monitor_that_moved() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_paired_monitor_that_is_nowhere_to_be_found_is_reported_as_unreachable() {
-    let port = free_mdns_port();
+    let port = unused_mdns_port();
     let monitor = announced(port, "Desk", "uuid:1", 31).await;
     let dir = TempDir::new().unwrap();
     let store = store_in(&dir, port);
@@ -176,7 +188,7 @@ async fn at_the_address_left_by(
 
 #[tokio::test(flavor = "multi_thread")]
 async fn another_monitor_at_the_old_address_does_not_stand_in_for_the_one_that_moved() {
-    let port = free_mdns_port();
+    let port = unused_mdns_port();
     let mut monitor = announced(port, "Desk", "uuid:1", 31).await;
     let dir = TempDir::new().unwrap();
     let store = store_in(&dir, port);
@@ -194,7 +206,7 @@ async fn another_monitor_at_the_old_address_does_not_stand_in_for_the_one_that_m
 // certificate does not tell them apart.
 #[tokio::test(flavor = "multi_thread")]
 async fn another_monitor_with_the_same_certificate_at_the_old_address_does_not_end_the_pairing() {
-    let port = free_mdns_port();
+    let port = unused_mdns_port();
     let mut monitor = announced(port, "Desk", "uuid:1", 31).await;
     let dir = TempDir::new().unwrap();
     let store = store_in(&dir, port);
@@ -206,4 +218,47 @@ async fn another_monitor_with_the_same_certificate_at_the_old_address_does_not_e
     let brightness = store.open(&paired).unwrap().brightness().await.unwrap();
 
     assert_eq!(brightness.value(), 31);
+}
+
+/// Starts something that announces itself with the id of `monitor` but is not it:
+/// it presents a certificate of its own.
+async fn claiming_to_be(monitor_id: &str, mdns_port: u16) -> FakeMonitor {
+    FakeMonitor::start(Options {
+        id: monitor_id.to_owned(),
+        mdns_port: Some(mdns_port),
+        ..Options::default()
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn something_that_only_claims_to_be_a_paired_monitor_is_not_taken_for_it() {
+    let port = unused_mdns_port();
+    let monitor = announced(port, "Desk", "uuid:1", 31).await;
+    let dir = TempDir::new().unwrap();
+    let store = store_in(&dir, port);
+    let paired = store.pair(address_of(&monitor), WAIT).await.unwrap();
+    drop(monitor);
+    let _impostor = claiming_to_be("uuid:1", port).await;
+
+    let outcome = store.open(&paired).unwrap().brightness().await;
+
+    assert!(matches!(outcome, Err(Error::Unreachable { .. })));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_address_of_something_that_only_claims_to_be_a_paired_monitor_is_not_remembered() {
+    let port = unused_mdns_port();
+    let monitor = announced(port, "Desk", "uuid:1", 31).await;
+    let dir = TempDir::new().unwrap();
+    let store = store_in(&dir, port);
+    let paired = store.pair(address_of(&monitor), WAIT).await.unwrap();
+    drop(monitor);
+    let _impostor = claiming_to_be("uuid:1", port).await;
+    let _ = store.open(&paired).unwrap().brightness().await;
+
+    let remembered = store.monitors().unwrap();
+
+    assert_eq!(remembered[0].address, paired.address);
 }

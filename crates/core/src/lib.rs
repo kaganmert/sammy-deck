@@ -6,8 +6,8 @@
 //!
 //! Monitors are controlled over the local network only (see
 //! `docs/adr/0001-local-network-only.md`). [`PairingStore`] is the way in: it
-//! pairs with a Monitor, remembers the Pairing, and hands out a
-//! [`PairedClient`] to control it.
+//! finds the Monitors on the network, pairs with one, remembers the Pairing, and
+//! hands out a [`PairedClient`] to control it.
 
 #![deny(missing_docs)]
 

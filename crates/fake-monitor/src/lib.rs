@@ -28,9 +28,10 @@
 //! What a real Monitor answers when the pairing prompt is declined has not been
 //! observed. The fake answers with a server error.
 
+use std::collections::BTreeSet;
 use std::fmt;
 use std::io;
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::{IpAddr, Ipv4Addr, UdpSocket};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use axum::Router;
@@ -51,6 +52,26 @@ const PARSE_ERROR: (i64, &str) = (-32700, "Parse error");
 const METHOD_NOT_FOUND: (i64, &str) = (-32601, "Method not found");
 const SERVER_ERROR: (i64, &str) = (-32002, "Server error");
 const BAD_REQUEST: &[u8] = b"HTTP/1.1 400 Bad Request\r\nContent-Type: text/xml; charset=\"utf-8\"\r\nContent-Length: 0\r\n\r\n";
+
+/// An mDNS port for one test to announce and search on, so that it sees neither
+/// the fake monitors of other tests nor the real monitors on the network. No two
+/// calls in a process return the same port.
+pub fn unused_mdns_port() -> u16 {
+    static HANDED_OUT: Mutex<BTreeSet<u16>> = Mutex::new(BTreeSet::new());
+    let mut handed_out = HANDED_OUT.lock().unwrap_or_else(PoisonError::into_inner);
+    loop {
+        // The system picks a port nothing is bound to. It may pick the same one
+        // again once the socket is closed, hence the list.
+        let port = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))
+            .and_then(|socket| socket.local_addr())
+            .map(|address| address.port());
+        if let Ok(port) = port
+            && handed_out.insert(port)
+        {
+            return port;
+        }
+    }
+}
 
 /// How a [`FakeMonitor`] starts out.
 #[derive(Clone, Debug)]

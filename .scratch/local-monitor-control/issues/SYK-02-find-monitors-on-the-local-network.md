@@ -27,6 +27,12 @@ On a ViewFinity S9 the Monitor announces itself over mDNS as `_samsungmsf._tcp` 
 
 **Implemented on `feature/SYK-02`.** The one open criterion: discovery is verified by hand on macOS, and on Windows only by the CI test job, where the fake Monitor announces itself on the loopback interface. Nobody has run it on a Windows machine against a real network yet. That belongs to the Windows pass in milestone 4.
 
+Verified by hand on macOS, on a network with two ViewFinity S9s (one paired, one with IP Remote switched off) and a fake Monitor:
+
+- `sammy discover` listed all three and marked the paired one.
+- `sammy pair` without an address listed the unpaired Monitors and asked which one. Pairing with the one that has IP Remote off failed with the message that asks about IP Remote. Pairing with a real Monitor this way to the end, prompt and all, was not done: it would have replaced the Pairing in use.
+- With the recorded address of the paired Monitor changed to one where nothing is, `sammy brightness` found the Monitor at its real address and recorded it. This was done with a stand-in token, so the call itself was then rejected; the last step, a successful call after the move, is covered by the tests only.
+
 What a ViewFinity S9 (LS27C902PAUXUF) was seen to announce, and what the fake Monitor copies:
 
 - Service `_samsungmsf._tcp`, instance name `uuid:<id>`, port 8001 (the device-info endpoint).
@@ -37,8 +43,10 @@ What a ViewFinity S9 (LS27C902PAUXUF) was seen to announce, and what the fake Mo
 Decisions worth knowing about:
 
 - The announcement only says where a device is. Who it is always comes from the device itself, over device info.
-- A paired Monitor is looked for again by its id when a call ends in one of three ways: nothing answers at its address, something answers with another certificate, or something answers with the same certificate and rejects the access token. The last one matters if all Monitors ship with the same certificate, which is still not known: two Monitors that swap addresses would otherwise each be told to pair again.
-- The fake Monitor's announcement carries an `ipControlPort` entry, and the search honours it. A fake serves IP Control on whatever port is free; a real Monitor always uses 1516 and has no such entry.
+- A paired Monitor is looked for again by its id when a call ends in one of three ways: nothing answers at its address, something answers with another certificate, or something answers with the same certificate and rejects the access token. The issue only asked for the first. The other two are what a user with two Monitors sees when the network swaps their addresses, and the last one matters if all Monitors ship with the same certificate, which is still not known.
+- An id is only a claim. What answers to a paired Monitor's id elsewhere is taken for that Monitor only if it presents the certificate pinned at pairing, and its address is recorded only after a call there has worked.
+- The fake Monitor's announcement carries an `ipControlPort` entry: a fake serves IP Control on whatever port is free, while a real Monitor always uses 1516 and has no such entry. The search believes the entry only from this computer itself, so nothing else on the network gets to say which port an access token is sent to.
+- The list of Monitors is now also written by commands that only read from a Monitor, when they find that it moved. Changes to the list therefore happen under a lock file (`monitors.lock`), so that `sammy` and the app cannot undo each other's changes.
 - mDNS is done by the `mdns-sd` crate: pure Rust, no Bonjour or Avahi needed. On Windows the first search may make the firewall ask for permission; to be checked in milestone 4.
 - With several Monitors found, `sammy pair` asks on standard error and reads the answer from standard input, so it can be scripted: `echo 2 | sammy pair`.
 
