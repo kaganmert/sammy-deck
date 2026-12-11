@@ -1,16 +1,21 @@
 //! The `sammy` command: control Samsung smart monitors from a terminal.
 
+use std::io::{self, Write};
 use std::process::ExitCode;
 use std::str::FromStr;
 use std::time::Duration;
 
 use anyhow::{Result, anyhow, bail};
 use clap::{Parser, Subcommand};
-use sammy_deck_core::{Address, Brightness, Error, PairedMonitor, PairingStore};
+use sammy_deck_core::{Address, Brightness, DiscoveredMonitor, Error, PairedMonitor, PairingStore};
 use serde_json::{Value, json};
 
 /// How long the prompt on the Monitor's screen is given to be approved.
 const PAIRING_WAIT: Duration = Duration::from_secs(90);
+/// What to check when a search of the network comes back empty.
+const NOTHING_FOUND_ADVICE: &str = "A Monitor has to be switched on and on the same network as \
+    this computer. If yours is, the network may be blocking discovery: pair by address with \
+    sammy pair <HOST>";
 
 #[derive(Parser)]
 #[command(
@@ -29,13 +34,17 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Pair this computer with the Monitor at HOST
+    /// Find the Monitors on the local network
+    Discover,
+    /// Pair this computer with a Monitor
     ///
-    /// The Monitor shows a prompt on its screen that has to be approved with its
-    /// remote control. IP Remote must be enabled in the Monitor's network settings.
+    /// Without HOST, pairs with the Monitor found on the local network, and asks
+    /// which one if there are several. The Monitor shows a prompt on its screen
+    /// that has to be approved with its remote control. IP Remote must be enabled
+    /// in the Monitor's network settings.
     Pair {
-        /// IP address or host name of the Monitor
-        host: String,
+        /// IP address or host name of the Monitor, for when it is not found
+        host: Option<String>,
         // Only a fake Monitor listens anywhere but the standard ports.
         #[arg(long, hide = true, default_value_t = Address::IP_CONTROL_PORT)]
         ip_control_port: u16,
@@ -106,13 +115,17 @@ async fn run(cli: Cli) -> Result<ExitCode> {
             ip_control_port,
             device_info_port,
         } => {
-            let address = Address {
-                host,
-                ip_control_port,
-                device_info_port,
+            let address = match host {
+                Some(host) => Address {
+                    host,
+                    ip_control_port,
+                    device_info_port,
+                },
+                None => unpaired_monitor_on_the_network(&store).await?,
             };
             pair(&store, address, cli.json).await
         }
+        Command::Discover => discover(&store, cli.json).await,
         Command::List => list(&store, cli.json),
         Command::Forget { monitor } => forget(&store, &monitor, cli.json),
         Command::Brightness { change, monitor } => {
@@ -136,6 +149,103 @@ async fn pair(store: &PairingStore, address: Address, as_json: bool) -> Result<E
         println!("Paired with {} ({})", monitor.name, monitor.model);
     }
     Ok(ExitCode::SUCCESS)
+}
+
+async fn discover(store: &PairingStore, as_json: bool) -> Result<ExitCode> {
+    let found = store.discovery().monitors().await?;
+    let paired = store.monitors()?;
+    let is_paired =
+        |monitor: &DiscoveredMonitor| paired.iter().any(|known| known.id == monitor.info.id);
+    if as_json {
+        let reports = found.iter().map(|monitor| {
+            json!({
+                "id": monitor.info.id,
+                "name": monitor.info.name,
+                "model": monitor.info.model,
+                "host": monitor.address.host,
+                "paired": is_paired(monitor),
+                "smart_monitor": monitor.info.is_smart_monitor(),
+            })
+        });
+        println!("{}", Value::Array(reports.collect()));
+    } else if found.is_empty() {
+        println!("No Monitors found. {NOTHING_FOUND_ADVICE}");
+    } else {
+        for monitor in &found {
+            let mut line = summary(monitor);
+            if is_paired(monitor) {
+                line.push_str("  paired");
+            }
+            if !monitor.info.is_smart_monitor() {
+                line.push_str("  untested: not a smart monitor");
+            }
+            println!("{line}");
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Where the Monitor to pair with is, when no address was given: the one Monitor
+/// on the network this computer is not paired with yet, or the one the user
+/// picks when there are several.
+async fn unpaired_monitor_on_the_network(store: &PairingStore) -> Result<Address> {
+    let found = store.discovery().monitors().await?;
+    if found.is_empty() {
+        bail!("no Monitors found. {NOTHING_FOUND_ADVICE}");
+    }
+    let paired = store.monitors()?;
+    let unpaired: Vec<&DiscoveredMonitor> = found
+        .iter()
+        .filter(|monitor| paired.iter().all(|known| known.id != monitor.info.id))
+        .collect();
+    match unpaired.as_slice() {
+        [] => {
+            let names: Vec<&str> = found
+                .iter()
+                .map(|monitor| monitor.info.name.as_str())
+                .collect();
+            bail!(
+                "this computer is already paired with every Monitor found: {}. \
+                 To pair with one again, give its address: sammy pair <HOST>",
+                names.join(", ")
+            )
+        }
+        [only] => Ok(only.address.clone()),
+        several => asked_which(several),
+    }
+}
+
+/// Asks on the terminal which of several Monitors is meant.
+fn asked_which(candidates: &[&DiscoveredMonitor]) -> Result<Address> {
+    eprintln!("Found several Monitors:");
+    for (index, monitor) in candidates.iter().enumerate() {
+        eprintln!("  {}. {}", index + 1, summary(monitor));
+    }
+    eprint!("Which one? [1-{}]: ", candidates.len());
+    io::stderr().flush()?;
+    let mut answer = String::new();
+    io::stdin().read_line(&mut answer)?;
+    if answer.is_empty() {
+        // Nobody was there to answer, so nobody ended the line either.
+        eprintln!();
+    }
+    answer
+        .trim()
+        .parse::<usize>()
+        .ok()
+        .and_then(|number| number.checked_sub(1))
+        .and_then(|index| candidates.get(index))
+        .map(|monitor| monitor.address.clone())
+        .ok_or_else(|| {
+            anyhow!("no Monitor was chosen. Pair with one by its address: sammy pair <HOST>")
+        })
+}
+
+fn summary(monitor: &DiscoveredMonitor) -> String {
+    format!(
+        "{}  ({}, {})",
+        monitor.info.name, monitor.info.model, monitor.address.host
+    )
 }
 
 fn list(store: &PairingStore, as_json: bool) -> Result<ExitCode> {
@@ -227,9 +337,10 @@ async fn brightness_of(
         Some(BrightnessChange::Step(delta)) => client.step_brightness(delta).await,
     };
     value.map_err(|error| match error {
-        // The only way out of these is a new Pairing, so say how.
+        // The only way out of these is a new Pairing, so say how. The address is
+        // the one the Monitor is at now, which may not be the recorded one.
         Error::PairingRejected | Error::MissingToken | Error::CertificateMismatch => {
-            anyhow!("{error}. Pair again: sammy pair {}", monitor.address.host)
+            anyhow!("{error}. Pair again: sammy pair {}", client.address().host)
         }
         other => other.into(),
     })

@@ -89,6 +89,10 @@ pub enum Error {
     #[error("the operating system's credential store failed: {0}")]
     Secrets(String),
 
+    /// The local network could not be searched for Monitors.
+    #[error("could not search the local network for Monitors: {0}")]
+    Discovery(String),
+
     /// TLS could not be set up.
     #[error("could not set up TLS")]
     Tls(#[from] rustls::Error),

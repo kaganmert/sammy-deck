@@ -14,6 +14,7 @@
 mod brightness;
 mod client;
 mod device_info;
+mod discovery;
 mod error;
 mod rpc;
 mod store;
@@ -22,6 +23,7 @@ mod tls;
 pub use brightness::Brightness;
 pub use client::{AccessToken, Address, GrantedPairing, MonitorClient};
 pub use device_info::MonitorInfo;
+pub use discovery::{DiscoveredMonitor, Discovery, MDNS_PORT_VARIABLE};
 pub use error::{Error, Result};
 pub use store::{
     CONFIG_DIR_VARIABLE, OsCredentialStore, PairedClient, PairedMonitor, PairingStore,

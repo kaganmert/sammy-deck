@@ -1,6 +1,8 @@
 //! The `sammy` command, run as a real process against a fake Monitor.
 
-use std::process::{Command, Output};
+use std::io::Write;
+use std::net::UdpSocket;
+use std::process::{Command, Output, Stdio};
 
 use sammy_deck_fake_monitor::{FakeMonitor, Options};
 use serde_json::{Value, json};
@@ -8,24 +10,71 @@ use tempfile::TempDir;
 
 /// A `sammy` whose configuration lives in a throwaway directory, with access
 /// tokens in a file there instead of the operating system's credential store.
+///
+/// It looks for Monitors on an mDNS port of its own, so it finds the fake
+/// Monitors started with [`Sammy::announced`] and nothing else: neither the fake
+/// Monitors of other tests nor the real Monitors on the developer's network.
 struct Sammy {
     config: TempDir,
+    mdns_port: u16,
 }
 
 impl Sammy {
     fn new() -> Self {
+        let mdns_port = UdpSocket::bind(("127.0.0.1", 0))
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
         Self {
             config: TempDir::new().unwrap(),
+            mdns_port,
         }
     }
 
-    fn run(&self, args: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_sammy"))
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_sammy"));
+        command
             .args(args)
             .env("SAMMY_DECK_CONFIG_DIR", self.config.path())
             .env("SAMMY_DECK_SECRETS", "file")
-            .output()
+            .env("SAMMY_DECK_MDNS_PORT", self.mdns_port.to_string());
+        command
+    }
+
+    fn run(&self, args: &[&str]) -> Output {
+        self.command(args).output().unwrap()
+    }
+
+    /// Runs `sammy` with `answer` typed at whatever it asks.
+    fn run_answering(&self, args: &[&str], answer: &str) -> Output {
+        let mut child = self
+            .command(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
             .unwrap()
+            .write_all(answer.as_bytes())
+            .unwrap();
+        child.wait_with_output().unwrap()
+    }
+
+    /// A fake Monitor this `sammy` finds when it searches the network.
+    async fn announced(&self, name: &str, id: &str, brightness: u8) -> FakeMonitor {
+        FakeMonitor::start(Options {
+            name: name.to_owned(),
+            id: id.to_owned(),
+            brightness,
+            mdns_port: Some(self.mdns_port),
+            ..Options::default()
+        })
+        .await
+        .unwrap()
     }
 
     fn pair(&self, monitor: &FakeMonitor) -> Output {
@@ -223,4 +272,183 @@ fn brightness_with_nothing_paired_says_how_to_pair() {
             Some(1)
         )
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn discover_lists_the_monitors_on_the_network_by_name() {
+    let sammy = Sammy::new();
+    let _window = sammy.announced("Window", "uuid:1", 25).await;
+    let _desk = sammy.announced("Desk", "uuid:2", 25).await;
+
+    let output = sammy.run(&["discover"]);
+
+    assert_eq!(
+        stdout(&output),
+        "Desk  (LS27C902PAUXUF, 127.0.0.1)\nWindow  (LS27C902PAUXUF, 127.0.0.1)\n"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn discover_marks_the_monitors_this_computer_is_paired_with() {
+    let sammy = Sammy::new();
+    let desk = sammy.announced("Desk", "uuid:1", 25).await;
+    let _window = sammy.announced("Window", "uuid:2", 25).await;
+    sammy.pair(&desk);
+
+    let output = sammy.run(&["discover"]);
+
+    assert_eq!(
+        stdout(&output),
+        "Desk  (LS27C902PAUXUF, 127.0.0.1)  paired\nWindow  (LS27C902PAUXUF, 127.0.0.1)\n"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn discover_marks_a_device_that_is_not_a_smart_monitor_as_untested() {
+    let sammy = Sammy::new();
+    let _tv = FakeMonitor::start(Options {
+        name: "Living Room".to_owned(),
+        model: "QE55S95DATXXH".to_owned(),
+        mdns_port: Some(sammy.mdns_port),
+        ..Options::default()
+    })
+    .await
+    .unwrap();
+
+    let output = sammy.run(&["discover"]);
+
+    assert_eq!(
+        stdout(&output),
+        "Living Room  (QE55S95DATXXH, 127.0.0.1)  untested: not a smart monitor\n"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn discover_prints_json_when_asked() {
+    let sammy = Sammy::new();
+    let desk = sammy.announced("Desk", "uuid:1", 25).await;
+    sammy.pair(&desk);
+
+    let output = sammy.run(&["discover", "--json"]);
+
+    assert_eq!(
+        serde_json::from_str::<Value>(&stdout(&output)).unwrap(),
+        json!([{
+            "id": "uuid:1",
+            "name": "Desk",
+            "model": "LS27C902PAUXUF",
+            "host": "127.0.0.1",
+            "paired": true,
+            "smart_monitor": true,
+        }])
+    );
+}
+
+#[test]
+fn discover_says_what_to_check_when_it_finds_nothing() {
+    let output = Sammy::new().run(&["discover"]);
+
+    assert_eq!(
+        stdout(&output),
+        "No Monitors found. A Monitor has to be switched on and on the same network as this computer. \
+         If yours is, the network may be blocking discovery: pair by address with sammy pair <HOST>\n"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pair_without_an_address_pairs_with_the_only_monitor_found() {
+    let sammy = Sammy::new();
+    let desk = sammy.announced("Desk", "uuid:1", 25).await;
+
+    let output = sammy.run(&["pair"]);
+
+    assert_eq!(
+        (stdout(&output).as_str(), desk.is_paired()),
+        ("Paired with Desk (LS27C902PAUXUF)\n", true)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pair_without_an_address_passes_over_monitors_that_are_already_paired() {
+    let sammy = Sammy::new();
+    let desk = sammy.announced("Desk", "uuid:1", 25).await;
+    let _window = sammy.announced("Window", "uuid:2", 25).await;
+    sammy.pair(&desk);
+
+    let output = sammy.run(&["pair"]);
+
+    assert_eq!(stdout(&output), "Paired with Window (LS27C902PAUXUF)\n");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pair_without_an_address_asks_which_monitor_when_it_finds_several() {
+    let sammy = Sammy::new();
+    let _desk = sammy.announced("Desk", "uuid:1", 25).await;
+    let _window = sammy.announced("Window", "uuid:2", 25).await;
+
+    let output = sammy.run_answering(&["pair"], "2\n");
+
+    assert_eq!(
+        (stderr(&output).as_str(), stdout(&output).as_str()),
+        (
+            "Found several Monitors:\n  \
+             1. Desk  (LS27C902PAUXUF, 127.0.0.1)\n  \
+             2. Window  (LS27C902PAUXUF, 127.0.0.1)\n\
+             Which one? [1-2]: \
+             Approve the request on the Monitor's screen with its remote control...\n",
+            "Paired with Window (LS27C902PAUXUF)\n"
+        )
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pair_without_an_address_pairs_with_none_when_the_question_goes_unanswered() {
+    let sammy = Sammy::new();
+    let desk = sammy.announced("Desk", "uuid:1", 25).await;
+    let window = sammy.announced("Window", "uuid:2", 25).await;
+
+    let output = sammy.run(&["pair"]);
+
+    assert_eq!(
+        (output.status.code(), desk.is_paired(), window.is_paired()),
+        (Some(1), false, false)
+    );
+}
+
+#[test]
+fn pair_without_an_address_says_what_to_do_when_it_finds_no_monitor() {
+    let output = Sammy::new().run(&["pair"]);
+
+    assert_eq!(
+        stderr(&output),
+        "sammy: no Monitors found. A Monitor has to be switched on and on the same network as this computer. \
+         If yours is, the network may be blocking discovery: pair by address with sammy pair <HOST>\n"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pair_without_an_address_says_so_when_every_monitor_found_is_already_paired() {
+    let sammy = Sammy::new();
+    let desk = sammy.announced("Desk", "uuid:1", 25).await;
+    sammy.pair(&desk);
+
+    let output = sammy.run(&["pair"]);
+
+    assert_eq!(
+        stderr(&output),
+        "sammy: this computer is already paired with every Monitor found: Desk. \
+         To pair with one again, give its address: sammy pair <HOST>\n"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn brightness_follows_a_monitor_that_moved_to_another_address() {
+    let sammy = Sammy::new();
+    let mut desk = sammy.announced("Desk", "uuid:1", 31).await;
+    sammy.pair(&desk);
+    desk.move_to_another_address().await.unwrap();
+
+    let output = sammy.run(&["brightness"]);
+
+    assert_eq!(stdout(&output), "Desk: 31\n");
 }

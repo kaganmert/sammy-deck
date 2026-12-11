@@ -1,10 +1,10 @@
 //! Pairing with a Monitor and changing its Brightness, against a fake Monitor.
 
-use std::net::TcpListener;
+use std::net::{TcpListener, UdpSocket};
 use std::time::Duration;
 
 use sammy_deck_core::{
-    Address, Brightness, Error, MonitorClient, PairedMonitor, PairingStore, SecretsFile,
+    Address, Brightness, Discovery, Error, MonitorClient, PairedMonitor, PairingStore, SecretsFile,
 };
 use sammy_deck_fake_monitor::{FakeMonitor, Options};
 use tempfile::TempDir;
@@ -19,11 +19,19 @@ fn address_of(monitor: &FakeMonitor) -> Address {
     }
 }
 
+/// A store that looks for Monitors that have moved on a port nothing announces
+/// on, which keeps these tests off the developer's real network.
 fn store_in(dir: &TempDir) -> PairingStore {
+    let silent_port = UdpSocket::bind(("127.0.0.1", 0))
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
     PairingStore::new(
         dir.path(),
         Box::new(SecretsFile::new(dir.path().join("secrets.json"))),
     )
+    .with_discovery(Discovery::new().mdns_port(silent_port))
 }
 
 async fn paired(monitor: &FakeMonitor, store: &PairingStore) -> PairedMonitor {

@@ -8,7 +8,7 @@ SammyDeck is not affiliated with Samsung.
 
 ## Status
 
-Early. What works today is the `sammy` command, with pairing and Brightness, tested against one model: a ViewFinity S9 (LS27C902). The desktop app is still the empty Tauri shell. `.scratch/local-monitor-control/spec.md` describes where this is going.
+Early. What works today is the `sammy` command: finding monitors on the network, pairing, and Brightness, tested against one model: a ViewFinity S9 (LS27C902). The desktop app is still the empty Tauri shell. `.scratch/local-monitor-control/spec.md` describes where this is going.
 
 ## The `sammy` command
 
@@ -17,7 +17,8 @@ On the monitor, turn on **IP Remote** first: Settings > All Settings > Connectio
 ```sh
 cargo build -p sammy-deck-cli        # builds target/debug/sammy
 
-sammy pair 192.168.1.50              # then approve the prompt on the monitor with its remote
+sammy discover                       # the monitors on your network
+sammy pair                           # then approve the prompt on the monitor with its remote
 sammy brightness                     # show Brightness
 sammy brightness 20                  # set it
 sammy brightness +5                  # step it up; -5 steps down
@@ -25,6 +26,8 @@ sammy brightness 30 --monitor desk   # only the monitor whose name contains "des
 sammy list                           # paired monitors
 sammy forget desk                    # forget a pairing
 ```
+
+`sammy pair` pairs with the monitor it finds on the network and asks which one if there are several. If your network blocks discovery, give the address: `sammy pair 192.168.1.50`. A monitor's address can change; `sammy` then finds the monitor again on its own.
 
 Brightness is on the monitor's own scale of 0 to 50, the number its on-screen menu shows. With several paired monitors a command applies to all of them unless `--monitor` narrows it. Add `--json` for machine-readable output.
 
@@ -78,11 +81,16 @@ cargo run -p sammy-deck-fake-monitor     # listens on 127.0.0.1, approves every 
 
 # in another terminal
 export SAMMY_DECK_CONFIG_DIR=/tmp/sammy-dev SAMMY_DECK_SECRETS=file
+cargo run -p sammy-deck-cli -- discover
 cargo run -p sammy-deck-cli -- pair 127.0.0.1
 cargo run -p sammy-deck-cli -- brightness 40
 ```
 
+The fake monitor announces itself the way a real one does, so `discover` lists it next to whatever real monitors are on your network.
+
 `SAMMY_DECK_CONFIG_DIR` keeps this away from your real pairings. `SAMMY_DECK_SECRETS=file` stores access tokens in a plain file in that directory instead of the credential store, which would otherwise ask for permission again after every rebuild of an unsigned binary. Do not use it for a real monitor's token.
+
+`SAMMY_DECK_MDNS_PORT` makes `sammy` look for monitors on another mDNS port than the standard 5353. Real monitors only answer on the standard one. The tests use this to give every test a network of its own.
 
 If your monitor behaves differently from the fake one, that is worth an issue: the fake is only as good as the one monitor it was modelled on.
 

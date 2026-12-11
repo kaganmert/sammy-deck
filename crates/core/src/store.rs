@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use serde::de::DeserializeOwned;
@@ -9,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::brightness::Brightness;
 use crate::client::{AccessToken, Address, MonitorClient};
+use crate::discovery::Discovery;
 use crate::error::{Error, Result};
 use crate::tls::Fingerprint;
 
@@ -143,11 +145,15 @@ struct MonitorsFile {
 pub struct PairingStore {
     dir: PathBuf,
     secrets: Box<dyn SecretStore>,
+    discovery: Discovery,
+    /// Held while the list of Monitors is read, changed and written back.
+    changing: Mutex<()>,
 }
 
 impl PairingStore {
     /// Opens the store shared by every SammyDeck program of the current user,
-    /// honouring [`CONFIG_DIR_VARIABLE`] and [`SECRETS_VARIABLE`].
+    /// honouring [`CONFIG_DIR_VARIABLE`], [`SECRETS_VARIABLE`] and
+    /// [`MDNS_PORT_VARIABLE`](crate::MDNS_PORT_VARIABLE).
     pub fn open_default() -> Result<Self> {
         let dir = match std::env::var_os(CONFIG_DIR_VARIABLE) {
             Some(dir) => PathBuf::from(dir),
@@ -162,7 +168,7 @@ impl PairingStore {
             } else {
                 Box::new(OsCredentialStore)
             };
-        Ok(Self::new(dir, secrets))
+        Ok(Self::new(dir, secrets).with_discovery(Discovery::from_environment()))
     }
 
     /// A store that keeps its list of Monitors in `dir` and their tokens in `secrets`.
@@ -170,7 +176,21 @@ impl PairingStore {
         Self {
             dir: dir.into(),
             secrets,
+            discovery: Discovery::new(),
+            changing: Mutex::new(()),
         }
+    }
+
+    /// Looks for paired Monitors that have moved with `discovery` instead of the
+    /// default search of the local network.
+    pub fn with_discovery(mut self, discovery: Discovery) -> Self {
+        self.discovery = discovery;
+        self
+    }
+
+    /// The search of the local network this store looks for Monitors with.
+    pub fn discovery(&self) -> &Discovery {
+        &self.discovery
     }
 
     /// Every Monitor this computer is paired with, by name.
@@ -199,6 +219,7 @@ impl PairingStore {
         // Token first: a listed Monitor without a token is worse than a token
         // without a listed Monitor.
         self.secrets.set(&monitor.id, &granted.token)?;
+        let _changing = self.changing();
         let mut monitors = self.monitors()?;
         monitors.retain(|known| known.id != monitor.id);
         monitors.push(monitor.clone());
@@ -211,6 +232,7 @@ impl PairingStore {
     /// The Monitor itself keeps the Pairing on its side; this only discards this
     /// computer's access to it.
     pub fn forget(&self, monitor_id: &str) -> Result<bool> {
+        let _changing = self.changing();
         let mut monitors = self.monitors()?;
         let before = monitors.len();
         monitors.retain(|known| known.id != monitor_id);
@@ -223,11 +245,36 @@ impl PairingStore {
     }
 
     /// Prepares to control a paired Monitor.
-    pub fn open(&self, monitor: &PairedMonitor) -> Result<PairedClient> {
+    ///
+    /// A Monitor's address can change. If the Monitor is not at the address it
+    /// was last reached at, the client looks for it on the local network by its
+    /// id, carries on at the address it is found at, and records that address here.
+    pub fn open(&self, monitor: &PairedMonitor) -> Result<PairedClient<'_>> {
         let token = self.secrets.get(&monitor.id)?.ok_or(Error::MissingToken)?;
         let client =
             MonitorClient::new(monitor.address.clone(), Some(monitor.fingerprint.clone()))?;
-        Ok(PairedClient { client, token })
+        Ok(PairedClient {
+            store: self,
+            monitor: monitor.clone(),
+            client: Mutex::new(Arc::new(client)),
+            token,
+        })
+    }
+
+    /// Records where a paired Monitor is now.
+    fn record_address(&self, monitor_id: &str, address: &Address) -> Result<()> {
+        let _changing = self.changing();
+        let mut monitors = self.monitors()?;
+        for monitor in &mut monitors {
+            if monitor.id == monitor_id {
+                monitor.address = address.clone();
+            }
+        }
+        write_json(&self.monitors_path(), &MonitorsFile { monitors })
+    }
+
+    fn changing(&self) -> MutexGuard<'_, ()> {
+        self.changing.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn monitors_path(&self) -> PathBuf {
@@ -236,21 +283,37 @@ impl PairingStore {
 }
 
 /// Controls one Monitor this computer is paired with.
-#[derive(Debug)]
-pub struct PairedClient {
-    client: MonitorClient,
+pub struct PairedClient<'store> {
+    store: &'store PairingStore,
+    monitor: PairedMonitor,
+    /// Replaced when the Monitor turns out to have moved.
+    client: Mutex<Arc<MonitorClient>>,
     token: AccessToken,
 }
 
-impl PairedClient {
+impl PairedClient<'_> {
+    /// Where the Monitor is reached. This changes when a call finds that the
+    /// Monitor has moved.
+    pub fn address(&self) -> Address {
+        self.client().address().clone()
+    }
+
     /// Reads the Monitor's Brightness.
     pub async fn brightness(&self) -> Result<Brightness> {
-        self.client.brightness(&self.token).await
+        let outcome = self.client().brightness(&self.token).await;
+        if self.found_elsewhere(&outcome).await {
+            return self.client().brightness(&self.token).await;
+        }
+        outcome
     }
 
     /// Changes the Monitor's Brightness and returns the value the Monitor reports back.
     pub async fn set_brightness(&self, brightness: Brightness) -> Result<Brightness> {
-        self.client.set_brightness(&self.token, brightness).await
+        let outcome = self.client().set_brightness(&self.token, brightness).await;
+        if self.found_elsewhere(&outcome).await {
+            return self.client().set_brightness(&self.token, brightness).await;
+        }
+        outcome
     }
 
     /// Moves the Monitor's Brightness by `delta` steps from wherever it is now,
@@ -262,6 +325,46 @@ impl PairedClient {
             return Ok(current);
         }
         self.set_brightness(target).await
+    }
+
+    fn client(&self) -> Arc<MonitorClient> {
+        self.client
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Whether `outcome` says the Monitor is not where it was, and it has now
+    /// been found at another address. If so, the next call goes there.
+    ///
+    /// Three outcomes can mean the Monitor has moved. Nothing answers at its
+    /// address; or something else does, and either presents another certificate
+    /// or, presenting the same one, does not know this computer's access token.
+    async fn found_elsewhere<T>(&self, outcome: &Result<T>) -> bool {
+        if !matches!(
+            outcome,
+            Err(Error::Unreachable { .. } | Error::CertificateMismatch | Error::PairingRejected)
+        ) {
+            return false;
+        }
+        // A search that fails leaves the outcome as it was.
+        let Ok(Some(found)) = self.store.discovery.find(&self.monitor.id).await else {
+            return false;
+        };
+        if &found.address == self.client().address() {
+            return false;
+        }
+        let Ok(moved) = MonitorClient::new(
+            found.address.clone(),
+            Some(self.monitor.fingerprint.clone()),
+        ) else {
+            return false;
+        };
+        *self.client.lock().unwrap_or_else(PoisonError::into_inner) = Arc::new(moved);
+        // Not being able to record the address must not stop this call: the
+        // Monitor will simply be looked for again next time.
+        let _ = self.store.record_address(&self.monitor.id, &found.address);
+        true
     }
 }
 
