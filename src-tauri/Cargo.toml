@@ -1,0 +1,29 @@
+[package]
+name = "sammy-deck"
+description = "Sammy Deck desktop app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lib]
+# The `_lib` suffix may seem redundant but it is necessary
+# to make the lib name unique and wouldn't conflict with the bin name.
+# This seems to be only an issue on Windows, see https://github.com/rust-lang/cargo/issues/8519
+name = "sammy_deck_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+sammy-deck-core = { workspace = true }
+tauri = { version = "2", features = [] }
+tauri-plugin-opener = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# tauri-specta v2 is still a release candidate and requires exact specta versions.
+# `specta` is here for `#[derive(specta::Type)]` on types that cross to the frontend.
+specta = { version = "=2.0.0-rc.29", features = ["derive"] }
+specta-typescript = "0.0.16"
+tauri-specta = { version = "=2.0.0-rc.30", features = ["derive", "typescript"] }
