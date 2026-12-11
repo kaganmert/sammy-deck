@@ -3,6 +3,31 @@
 //! This crate must not depend on Tauri: `src-tauri` is a thin bridge that
 //! exposes these functions as commands, so everything here stays testable
 //! with a plain `cargo test`.
+//!
+//! Monitors are controlled over the local network only (see
+//! `docs/adr/0001-local-network-only.md`). [`PairingStore`] is the way in: it
+//! pairs with a Monitor, remembers the Pairing, and hands out a
+//! [`PairedClient`] to control it.
+
+#![deny(missing_docs)]
+
+mod brightness;
+mod client;
+mod device_info;
+mod error;
+mod rpc;
+mod store;
+mod tls;
+
+pub use brightness::Brightness;
+pub use client::{AccessToken, Address, GrantedPairing, MonitorClient};
+pub use device_info::MonitorInfo;
+pub use error::{Error, Result};
+pub use store::{
+    CONFIG_DIR_VARIABLE, OsCredentialStore, PairedClient, PairedMonitor, PairingStore,
+    SECRETS_VARIABLE, SecretStore, SecretsFile,
+};
+pub use tls::Fingerprint;
 
 /// Builds the greeting shown for `name`.
 pub fn greet(name: &str) -> String {

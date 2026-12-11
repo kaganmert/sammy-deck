@@ -1,0 +1,102 @@
+use std::path::PathBuf;
+
+/// Everything that can go wrong while talking to a Monitor or keeping Pairings.
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    /// Nothing answered. The Monitor is off, on another network, or has IP Remote
+    /// turned off in its network settings.
+    #[error("no answer from {host}: is the Monitor on, on this network, and is IP Remote enabled?")]
+    Unreachable {
+        /// The host that was tried.
+        host: String,
+        /// The underlying transport failure.
+        #[source]
+        source: reqwest::Error,
+    },
+
+    /// Something answered at the address, but not as a Samsung monitor would.
+    #[error("{host} did not identify itself as a Samsung monitor")]
+    NotAMonitor {
+        /// The host that was asked.
+        host: String,
+    },
+
+    /// The prompt on the Monitor was declined, or nobody answered it in time.
+    #[error("the Pairing request was not approved on the Monitor")]
+    PairingDenied,
+
+    /// The Monitor refused the access token of an existing Pairing.
+    #[error("the Monitor no longer accepts this computer's Pairing")]
+    PairingRejected,
+
+    /// The Monitor is paired, but its access token is missing from the credential store.
+    #[error("the access token for this Monitor is missing from the credential store")]
+    MissingToken,
+
+    /// The certificate differs from the one seen when the Pairing was made.
+    #[error("the Monitor presented a different certificate than it did when it was paired")]
+    CertificateMismatch,
+
+    /// The Monitor understood the request and answered with an error.
+    #[error("the Monitor answered `{method}` with error {code}: {message}")]
+    Rpc {
+        /// The IP Control method that was called.
+        method: String,
+        /// The JSON-RPC error code.
+        code: i64,
+        /// The Monitor's own description of the error.
+        message: String,
+    },
+
+    /// The Monitor answered with something that is not a valid IP Control reply.
+    #[error("the Monitor sent an answer that could not be understood: {0}")]
+    UnexpectedResponse(String),
+
+    /// A Brightness outside the Monitor's scale.
+    #[error("Brightness must be between 0 and {max}, got {value}")]
+    BrightnessOutOfRange {
+        /// The rejected value.
+        value: i64,
+        /// The top of the Monitor's scale.
+        max: u8,
+    },
+
+    /// A file under the configuration directory could not be read or written.
+    #[error("could not read or write {path}")]
+    Storage {
+        /// The file or directory involved.
+        path: PathBuf,
+        /// The underlying I/O failure.
+        #[source]
+        source: std::io::Error,
+    },
+
+    /// A file under the configuration directory has unexpected contents.
+    #[error("{path} is not a valid SammyDeck file")]
+    CorruptStore {
+        /// The file that could not be parsed.
+        path: PathBuf,
+        /// The parse failure.
+        #[source]
+        source: serde_json::Error,
+    },
+
+    /// No configuration directory could be determined for the current user.
+    #[error("could not determine where to keep SammyDeck's configuration")]
+    NoConfigDir,
+
+    /// The operating system's credential store refused an operation.
+    #[error("the operating system's credential store failed: {0}")]
+    Secrets(String),
+
+    /// TLS could not be set up.
+    #[error("could not set up TLS")]
+    Tls(#[from] rustls::Error),
+
+    /// The HTTP client could not be built.
+    #[error("could not set up the HTTP client")]
+    HttpClient(#[source] reqwest::Error),
+}
+
+/// A `Result` whose error is [`Error`].
+pub type Result<T> = std::result::Result<T, Error>;
