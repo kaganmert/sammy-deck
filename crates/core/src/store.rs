@@ -7,11 +7,14 @@ use std::time::Duration;
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value as Json};
 
 use crate::brightness::Brightness;
+use crate::capability::{Capability, Change, Kind, Reading, Value};
 use crate::client::{AccessToken, Address, MonitorClient};
 use crate::discovery::{DiscoveredMonitor, Discovery};
 use crate::error::{Error, Result};
+use crate::rpc;
 use crate::tls::Fingerprint;
 
 /// Overrides the directory that holds SammyDeck's configuration.
@@ -26,6 +29,7 @@ const CREDENTIAL_SERVICE: &str = "com.kaganmert.sammydeck";
 const MONITORS_FILE: &str = "monitors.json";
 const SECRETS_FILE: &str = "secrets.json";
 const LOCK_FILE: &str = "monitors.lock";
+const LEARNED_FILE: &str = "learned.json";
 
 /// A Monitor this computer holds a Pairing with.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -141,6 +145,20 @@ struct MonitorsFile {
     monitors: Vec<PairedMonitor>,
 }
 
+/// What has been found out about one Monitor by asking it.
+#[derive(Default, Serialize, Deserialize)]
+struct Learned {
+    /// The keys of the Capabilities it had when it was last probed, if it was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    probed: Option<Vec<String>>,
+    /// The values each choice has been seen to hold or accept, by key.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    seen: BTreeMap<String, Vec<String>>,
+}
+
+/// [`Learned`] for every paired Monitor, by id.
+type LearnedFile = BTreeMap<String, Learned>;
+
 /// The Pairings of this computer: which Monitors it may control, and the access
 /// token for each.
 pub struct PairingStore {
@@ -248,6 +266,10 @@ impl PairingStore {
         if found {
             write_json(&self.monitors_path(), &MonitorsFile { monitors })?;
         }
+        let mut learned = self.learned()?;
+        if learned.remove(monitor_id).is_some() {
+            write_json(&self.learned_path(), &learned)?;
+        }
         self.secrets.delete(monitor_id)?;
         Ok(found)
     }
@@ -267,6 +289,85 @@ impl PairingStore {
             client: Mutex::new(Arc::new(client)),
             token,
         })
+    }
+
+    /// The Capabilities a paired Monitor had when it was last probed, in the order
+    /// they are shown. `None` if it has not been probed yet.
+    pub fn capabilities(&self, monitor_id: &str) -> Result<Option<Vec<&'static Capability>>> {
+        let Some(probed) = self.learned()?.remove(monitor_id).and_then(|of| of.probed) else {
+            return Ok(None);
+        };
+        Ok(Some(
+            Capability::all()
+                .iter()
+                .filter(|capability| probed.iter().any(|key| key == capability.key))
+                .collect(),
+        ))
+    }
+
+    /// The values to offer for a choice on a paired Monitor: the ones SammyDeck
+    /// ships with, then the ones the Monitor has been seen to hold or accept.
+    /// Empty for a Capability that is not a choice.
+    pub fn known_values(&self, monitor_id: &str, capability: &Capability) -> Result<Vec<String>> {
+        let Kind::Choice { candidates } = capability.kind else {
+            return Ok(Vec::new());
+        };
+        let mut known: Vec<String> = candidates.iter().map(|&word| word.to_owned()).collect();
+        let seen = self
+            .learned()?
+            .remove(monitor_id)
+            .and_then(|mut of| of.seen.remove(capability.key))
+            .unwrap_or_default();
+        for word in seen {
+            if !known.contains(&word) {
+                known.push(word);
+            }
+        }
+        Ok(known)
+    }
+
+    /// Remembers which Capabilities a Monitor turned out to have.
+    fn remember_probe(&self, monitor_id: &str, found: &[&'static Capability]) -> Result<()> {
+        let _exclusive = self.exclusive()?;
+        let mut learned = self.learned()?;
+        learned.entry(monitor_id.to_owned()).or_default().probed = Some(
+            found
+                .iter()
+                .map(|capability| capability.key.to_owned())
+                .collect(),
+        );
+        write_json(&self.learned_path(), &learned)
+    }
+
+    /// Remembers a value a choice was seen to hold or accept, unless it is known.
+    fn remember_value(&self, monitor_id: &str, capability: &Capability, word: &str) -> Result<()> {
+        if self
+            .known_values(monitor_id, capability)?
+            .iter()
+            .any(|known| known == word)
+        {
+            return Ok(());
+        }
+        let _exclusive = self.exclusive()?;
+        let mut learned = self.learned()?;
+        let seen = learned
+            .entry(monitor_id.to_owned())
+            .or_default()
+            .seen
+            .entry(capability.key.to_owned())
+            .or_default();
+        if !seen.iter().any(|known| known == word) {
+            seen.push(word.to_owned());
+        }
+        write_json(&self.learned_path(), &learned)
+    }
+
+    fn learned(&self) -> Result<LearnedFile> {
+        Ok(read_json(&self.learned_path())?.unwrap_or_default())
+    }
+
+    fn learned_path(&self) -> PathBuf {
+        self.dir.join(LEARNED_FILE)
     }
 
     /// Records where a paired Monitor is now.
@@ -320,35 +421,175 @@ impl PairedClient<'_> {
         self.client().address().clone()
     }
 
+    /// Asks the Monitor for a Capability.
+    ///
+    /// Fails with [`Error::MissingCapability`] if the Monitor has no such
+    /// Capability, which is different from having it and not reporting it right
+    /// now: that is [`Reading::Unavailable`].
+    pub async fn read(&self, capability: &Capability) -> Result<Reading> {
+        let reply = match self.call(capability.method, None).await {
+            Ok(reply) => reply,
+            Err(Error::Rpc { code, .. }) if code == rpc::METHOD_NOT_FOUND => {
+                return Err(Error::MissingCapability {
+                    capability: capability.name,
+                });
+            }
+            // The method exists, so the Monitor has the Capability.
+            Err(Error::Rpc { .. }) => return Ok(Reading::Unavailable),
+            Err(other) => return Err(other),
+        };
+        let value = self.understood(capability, &reply)?;
+        Ok(Reading::Value(value))
+    }
+
+    /// Changes a Capability and returns the value the Monitor reports back.
+    ///
+    /// A value the Capability cannot have is refused here, before anything is
+    /// sent. A choice typed in another case than the Monitor uses is sent the
+    /// way the Monitor words it, if that is known.
+    pub async fn change(&self, capability: &Capability, change: &Change) -> Result<Value> {
+        let target = match change {
+            Change::To(Value::Choice(word)) => Value::Choice(self.worded(capability, word)?),
+            Change::To(value) => value.clone(),
+            Change::By(steps) => {
+                let Kind::Range { min, max } = capability.kind else {
+                    return Err(Error::InvalidValue(format!(
+                        "{} is not a range, so it cannot be stepped",
+                        capability.name
+                    )));
+                };
+                let Reading::Value(Value::Number(current)) = self.read(capability).await? else {
+                    return Err(Error::Unavailable {
+                        capability: capability.name,
+                    });
+                };
+                let target = current.saturating_add(*steps).clamp(min, max);
+                if target == current {
+                    return Ok(Value::Number(current));
+                }
+                Value::Number(target)
+            }
+        };
+        let Some(sent) = capability.on_the_wire(&target) else {
+            return Err(Error::InvalidValue(match target {
+                Value::Number(number) => capability.out_of_range(number),
+                other => format!("{} cannot be set to {other}", capability.name),
+            }));
+        };
+        match self
+            .call(capability.method, Some((capability.field, sent)))
+            .await
+        {
+            Ok(reply) => self.understood(capability, &reply),
+            Err(Error::Rpc { code, .. }) if code == rpc::METHOD_NOT_FOUND => {
+                Err(Error::MissingCapability {
+                    capability: capability.name,
+                })
+            }
+            Err(Error::Rpc { .. }) => Err(Error::Refused {
+                capability: capability.name,
+                value: target.to_string(),
+            }),
+            Err(other) => Err(other),
+        }
+    }
+
+    /// Asks the Monitor, without changing anything, which Capabilities it has,
+    /// and remembers the answer. Returns each one it has with what it reported.
+    pub async fn probe(&self) -> Result<Vec<(&'static Capability, Reading)>> {
+        let found = self.readings_of(Capability::all().iter()).await?;
+        let capabilities: Vec<&'static Capability> =
+            found.iter().map(|(capability, _)| *capability).collect();
+        self.store.remember_probe(&self.monitor.id, &capabilities)?;
+        Ok(found)
+    }
+
+    /// What every Capability of the Monitor is at right now. Probes the Monitor
+    /// first if that has not been done yet.
+    pub async fn status(&self) -> Result<Vec<(&'static Capability, Reading)>> {
+        match self.store.capabilities(&self.monitor.id)? {
+            Some(capabilities) => self.readings_of(capabilities.into_iter()).await,
+            None => self.probe().await,
+        }
+    }
+
+    /// Reads each Capability, leaving out the ones the Monitor does not have.
+    async fn readings_of(
+        &self,
+        capabilities: impl Iterator<Item = &'static Capability>,
+    ) -> Result<Vec<(&'static Capability, Reading)>> {
+        let mut readings = Vec::new();
+        for capability in capabilities {
+            match self.read(capability).await {
+                Ok(reading) => readings.push((capability, reading)),
+                Err(Error::MissingCapability { .. }) => {}
+                Err(other) => return Err(other),
+            }
+        }
+        Ok(readings)
+    }
+
     /// Reads the Monitor's Brightness.
     pub async fn brightness(&self) -> Result<Brightness> {
-        let first = self.client().brightness(&self.token).await;
-        let Some(elsewhere) = self.elsewhere(&first).await else {
-            return first;
-        };
-        let retried = elsewhere.brightness(&self.token).await;
-        self.settled(elsewhere, first, retried)
+        match self.read(Capability::brightness()).await? {
+            Reading::Value(value) => on_the_brightness_scale(&value),
+            Reading::Unavailable => Err(Error::Unavailable {
+                capability: Capability::brightness().name,
+            }),
+        }
     }
 
     /// Changes the Monitor's Brightness and returns the value the Monitor reports back.
     pub async fn set_brightness(&self, brightness: Brightness) -> Result<Brightness> {
-        let first = self.client().set_brightness(&self.token, brightness).await;
-        let Some(elsewhere) = self.elsewhere(&first).await else {
-            return first;
-        };
-        let retried = elsewhere.set_brightness(&self.token, brightness).await;
-        self.settled(elsewhere, first, retried)
+        let target = Change::To(Value::Number(i64::from(brightness.value())));
+        let reported = self.change(Capability::brightness(), &target).await?;
+        on_the_brightness_scale(&reported)
     }
 
     /// Moves the Monitor's Brightness by `delta` steps from wherever it is now,
     /// stopping at either end of the scale.
     pub async fn step_brightness(&self, delta: i64) -> Result<Brightness> {
-        let current = self.brightness().await?;
-        let target = current.stepped(delta);
-        if target == current {
-            return Ok(current);
+        let reported = self
+            .change(Capability::brightness(), &Change::By(delta))
+            .await?;
+        on_the_brightness_scale(&reported)
+    }
+
+    /// The value in the Monitor's answer. A value of a choice is remembered.
+    fn understood(&self, capability: &Capability, reply: &Map<String, Json>) -> Result<Value> {
+        let value = capability
+            .value_in(reply)
+            .ok_or_else(|| Error::UnexpectedResponse(Json::Object(reply.clone()).to_string()))?;
+        if let Value::Choice(word) = &value {
+            // Not being able to remember a value must not fail the call that saw it.
+            let _ = self
+                .store
+                .remember_value(&self.monitor.id, capability, word);
         }
-        self.set_brightness(target).await
+        Ok(value)
+    }
+
+    /// `word` the way the Monitor is known to spell it, or as it was typed.
+    fn worded(&self, capability: &Capability, word: &str) -> Result<String> {
+        let known = self.store.known_values(&self.monitor.id, capability)?;
+        Ok(known
+            .into_iter()
+            .find(|known| known.eq_ignore_ascii_case(word))
+            .unwrap_or_else(|| word.to_owned()))
+    }
+
+    /// Calls a method on the Monitor, wherever the Monitor is now: if it is not
+    /// at the address it was last reached at, it is looked for and tried there.
+    async fn call(&self, method: &str, change: Option<(&str, Json)>) -> Result<Map<String, Json>> {
+        let first = self
+            .client()
+            .call_paired(method, &self.token, change.clone())
+            .await;
+        let Some(elsewhere) = self.elsewhere(&first).await else {
+            return first;
+        };
+        let retried = elsewhere.call_paired(method, &self.token, change).await;
+        self.settled(elsewhere, first, retried)
     }
 
     fn client(&self) -> Arc<MonitorClient> {
@@ -406,6 +647,17 @@ impl PairedClient<'_> {
         }
         *self.client.lock().unwrap_or_else(PoisonError::into_inner) = elsewhere;
         retried
+    }
+}
+
+fn on_the_brightness_scale(value: &Value) -> Result<Brightness> {
+    match value {
+        Value::Number(number) => Brightness::new(*number).map_err(|_| {
+            Error::UnexpectedResponse(format!("Brightness {number} is off the scale"))
+        }),
+        other => Err(Error::UnexpectedResponse(format!(
+            "Brightness cannot be {other}"
+        ))),
     }
 }
 

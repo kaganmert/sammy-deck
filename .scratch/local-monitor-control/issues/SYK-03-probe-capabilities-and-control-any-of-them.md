@@ -1,6 +1,6 @@
 # SYK-03: Probe a Monitor's Capabilities and read or change any of them
 
-Status: ready-for-agent
+Status: ready-for-human
 Blocked by: SYK-01
 
 ## What to build
@@ -11,15 +11,15 @@ Each Capability has a kind that decides how it is shown and what it accepts: a r
 
 ## Acceptance criteria
 
-- [ ] `sammy probe` asks the Monitor which Capabilities it answers, without changing anything, and remembers the result per Monitor.
-- [ ] `sammy status` shows the current value of every Capability the Monitor has.
-- [ ] `sammy <capability>` reads one and `sammy <capability> <value>` changes it, for every kind. Ranges also take `+N` and `-N`.
-- [ ] Capabilities are named as the Monitor's English on-screen menu names them. `sammy brightness` keeps working exactly as before.
-- [ ] A value outside a range is refused before it reaches the Monitor.
-- [ ] Values a choice has been seen to hold or accept are remembered and offered.
-- [ ] A Capability the Monitor has but refuses right now (some settings are unavailable in some picture modes) is reported as unavailable, not as missing.
-- [ ] The fake Monitor has the Capabilities observed on a real S9, with the same answers.
-- [ ] Verified by hand against a real Monitor.
+- [x] `sammy probe` asks the Monitor which Capabilities it answers, without changing anything, and remembers the result per Monitor.
+- [x] `sammy status` shows the current value of every Capability the Monitor has.
+- [x] `sammy <capability>` reads one and `sammy <capability> <value>` changes it, for every kind. Ranges also take `+N` and `-N`.
+- [x] Capabilities are named as the Monitor's English on-screen menu names them. `sammy brightness` keeps working exactly as before.
+- [x] A value outside a range is refused before it reaches the Monitor.
+- [x] Values a choice has been seen to hold or accept are remembered and offered.
+- [x] A Capability the Monitor has but refuses right now (some settings are unavailable in some picture modes) is reported as unavailable, not as missing.
+- [x] The fake Monitor has the Capabilities observed on a real S9, with the same answers.
+- [x] Verified by hand against a real Monitor.
 
 ## Notes
 
@@ -54,3 +54,36 @@ These exist but answered `-32002 Server error` when read: `colorToneControl`, `c
 A method that does not exist answers `-32601 Method not found`, which is what makes probing reliable.
 
 The ranges of the picture settings and the menu name of `brightness` are not known yet. Finding them means changing settings on a real Monitor while someone watches its menu, so it needs the Monitor's owner.
+
+## Comments
+
+Implemented on `feature/SYK-03`. All criteria are met, with the limits below.
+
+Verified by hand on macOS against a ViewFinity S9 (LS27C902PAUXUF), **reads only, plus Brightness**:
+
+- `sammy probe` found 26 Capabilities, five of them unavailable right now, and changed nothing.
+- `sammy status` showed the same values the table above lists.
+- `sammy mute`, `sammy input`, `sammy power`, `sammy picture-mode` read their values; `sammy color-tone` said unavailable.
+- `sammy brightness -1` then `+1` went 35, 34, 35.
+- `sammy sharpness 21` was refused without a request.
+
+Not verified, because it means changing settings on a real Monitor while its owner watches the menu:
+
+- **Writing anything but Brightness.** That a write uses the same method and field as the read, as it does for Brightness, is an assumption for every other Capability.
+- **The ranges.** Contrast 0 to 50, Sharpness 0 to 20, Color 0 to 50, Tint -15 to 15, Volume 0 to 100 are the ranges Samsung's menus use. Only Brightness 0 to 50 was confirmed. A range that is too narrow here refuses a value the Monitor would take.
+- **Shadow Detail.** The protocol's `brightness` is taken to be what the menu calls Shadow Detail, with a range of -5 to 5. Both the name and the range are guesses.
+- **The shipped choice values** beyond the one the S9 reported (Game Mode On and Auto, Contrast Enhancer Low and High, Auto Power Off Off, 6H and 8H, Brightness Optimization and Motion Lighting On). They are offered, not enforced: any word is passed on.
+- **`powerOff` and `muteOn`.** Only `powerOn` and `muteOff` were seen. The other halves are spelled by analogy. Whether a Monitor still answers IP Control after `powerOff` is for the power-on work in milestone 2.
+- **The menu names** of the five Capabilities that were unavailable, and of `speakerSelect` (Sound Output).
+- **Windows**, beyond the tests CI runs there.
+
+Decisions worth knowing about:
+
+- One list in the core (`Capability::all()`) holds every Capability SammyDeck knows how to ask for: key, menu name, kind, method and field. Probing finds which of them a Monitor has. There is still no per-model table (ADR-0003).
+- Missing and unavailable are told apart by the answer: "Method not found" means the Monitor does not have the Capability; any other error on a read means it has it and will not report it now. A write that the Monitor answers with an error is reported as refused, with the values known to work.
+- What is learned about a Monitor lives in `learned.json` next to `monitors.json`: the keys it had when last probed, and the choice values seen. No secrets. Forgetting the Pairing removes it. `sammy status` probes first if that was never done, and afterwards only asks for what the Monitor has.
+- A choice typed in another case than the Monitor uses (`auto` for `Auto`) is sent the way the Monitor words it, when that is known.
+- A leading sign means steps, so a negative value is set with an equals sign: `sammy tint =-2`.
+- Every Capability is its own command, generated from the list, so `sammy brightness` is no longer special. The commands are listed apart from the others in `sammy --help`.
+- `artModeControl` and `directChannelControl` exist on the S9 but are not Capabilities yet: nothing is known about them beyond that they refuse a read. The three methods that need a parameter (remote keys, volume and channel up/down) are actions, not values; they belong to the remote-control work.
+- The fake Monitor accepts made-up values on writes (ranges as above, short word lists for choices) and answers a value it does not accept with a server error. Neither was observed.

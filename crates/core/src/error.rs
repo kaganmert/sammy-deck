@@ -61,6 +61,33 @@ pub enum Error {
         max: u8,
     },
 
+    /// The Monitor has no such Capability. Other models do.
+    #[error("this Monitor does not have {capability}")]
+    MissingCapability {
+        /// The Capability's name.
+        capability: &'static str,
+    },
+
+    /// The Monitor has the Capability but will not report or change it right now.
+    #[error("{capability} is not available on the Monitor right now")]
+    Unavailable {
+        /// The Capability's name.
+        capability: &'static str,
+    },
+
+    /// The Monitor did not accept a value for a Capability it has.
+    #[error("the Monitor did not accept {value} for {capability}")]
+    Refused {
+        /// The Capability's name.
+        capability: &'static str,
+        /// The value that was sent.
+        value: String,
+    },
+
+    /// A value that is not one the Capability can have. Nothing was sent.
+    #[error("{0}")]
+    InvalidValue(String),
+
     /// A file under the configuration directory could not be read or written.
     #[error("could not read or write {path}")]
     Storage {

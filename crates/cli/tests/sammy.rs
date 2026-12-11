@@ -482,3 +482,317 @@ fn an_mdns_port_that_is_not_a_port_is_refused_instead_of_searching_the_real_netw
          SAMMY_DECK_MDNS_PORT is set to \"not-a-port\", which is not a port number\n"
     );
 }
+
+/// A `sammy` paired with one fake Monitor called Desk.
+async fn paired_with(options: Options) -> (Sammy, FakeMonitor) {
+    let sammy = Sammy::new();
+    let monitor = FakeMonitor::start(Options {
+        name: "Desk".to_owned(),
+        id: "uuid:1".to_owned(),
+        ..options
+    })
+    .await
+    .unwrap();
+    sammy.pair(&monitor);
+    (sammy, monitor)
+}
+
+/// What a listing says next to `label`: the rest of the line that starts with it.
+fn beside(listing: &str, label: &str) -> Option<String> {
+    listing
+        .lines()
+        .filter_map(|line| line.trim_start().strip_prefix(label))
+        .find(|rest| rest.starts_with(' '))
+        .map(|rest| rest.trim().to_owned())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_capability_without_a_value_shows_it() {
+    let (sammy, _monitor) = paired_with(Options::default()).await;
+
+    let output = sammy.run(&["contrast"]);
+
+    assert_eq!(stdout(&output), "Desk: 50\n");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_capability_with_a_value_sets_it_on_the_monitor() {
+    let (sammy, monitor) = paired_with(Options::default()).await;
+
+    let output = sammy.run(&["sharpness", "12"]);
+
+    assert_eq!(
+        (stdout(&output).as_str(), monitor.reported("sharpness")),
+        ("Desk: 12\n", json!(12))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_signed_number_moves_a_range_by_that_many_steps() {
+    let (sammy, monitor) = paired_with(Options::default()).await;
+
+    sammy.run(&["volume", "+5"]);
+
+    assert_eq!(monitor.reported("volume"), json!(20));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_negative_value_is_set_with_an_equals_sign() {
+    let (sammy, monitor) = paired_with(Options::default()).await;
+
+    sammy.run(&["tint", "=-3"]);
+
+    assert_eq!(monitor.reported("tint"), json!(-3));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_value_outside_a_range_is_refused_without_asking_the_monitor() {
+    let (sammy, monitor) = paired_with(Options::default()).await;
+    let before = monitor.ip_control_requests();
+
+    let output = sammy.run(&["contrast", "51"]);
+
+    assert_eq!(
+        (
+            output.status.code(),
+            stderr(&output).contains("Contrast must be between 0 and 50, got 51"),
+            monitor.ip_control_requests() - before
+        ),
+        (Some(2), true, 0)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_switch_is_turned_on_with_the_word_on() {
+    let (sammy, monitor) = paired_with(Options::default()).await;
+
+    let output = sammy.run(&["mute", "on"]);
+
+    assert_eq!(
+        (stdout(&output).as_str(), monitor.reported("mute")),
+        ("Desk: On\n", json!("muteOn"))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_choice_is_set_to_the_word_given() {
+    let (sammy, monitor) = paired_with(Options::default()).await;
+
+    let output = sammy.run(&["picture-size", "4:3"]);
+
+    assert_eq!(
+        (stdout(&output).as_str(), monitor.reported("pictureSize")),
+        ("Desk: 4:3\n", json!("4:3"))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_value_the_monitor_refuses_is_answered_with_the_values_known_to_work() {
+    let (sammy, _monitor) = paired_with(Options::default()).await;
+    sammy.run(&["picture-size", "4:3"]);
+
+    let output = sammy.run(&["picture-size", "21:9"]);
+
+    assert_eq!(
+        (stderr(&output).as_str(), output.status.code()),
+        (
+            "Desk: the Monitor did not accept 21:9 for Picture Size. Known values: 16:9, 4:3\n",
+            Some(1)
+        )
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_capability_the_monitor_will_not_report_right_now_is_shown_as_unavailable() {
+    let (sammy, _monitor) = paired_with(Options::default()).await;
+
+    let output = sammy.run(&["color-tone"]);
+
+    assert_eq!(stdout(&output), "Desk: unavailable\n");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_capability_the_monitor_does_not_have_is_reported_as_missing() {
+    let (sammy, _monitor) = paired_with(Options {
+        missing: vec!["gameModeControl".to_owned()],
+        ..Options::default()
+    })
+    .await;
+
+    let output = sammy.run(&["game-mode"]);
+
+    assert_eq!(
+        (stderr(&output).as_str(), output.status.code()),
+        ("Desk: this Monitor does not have Game Mode\n", Some(1))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_capability_prints_json_when_asked() {
+    let (sammy, _monitor) = paired_with(Options::default()).await;
+
+    let output = sammy.run(&["mute", "--json"]);
+
+    assert_eq!(
+        serde_json::from_str::<Value>(&stdout(&output)).unwrap(),
+        json!([{"monitor": "Desk", "id": "uuid:1", "mute": false}])
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn status_shows_every_capability_of_the_monitor_by_its_menu_name() {
+    let (sammy, _monitor) = paired_with(Options {
+        brightness: 35,
+        ..Options::default()
+    })
+    .await;
+
+    let listing = stdout(&sammy.run(&["status"]));
+
+    assert_eq!(
+        (
+            listing.lines().next(),
+            beside(&listing, "Brightness").as_deref(),
+            beside(&listing, "Tint (G/R)").as_deref(),
+            beside(&listing, "Mute").as_deref(),
+            beside(&listing, "Picture Size").as_deref(),
+            beside(&listing, "Color Tone").as_deref(),
+        ),
+        (
+            Some("Desk"),
+            Some("35"),
+            Some("0"),
+            Some("Off"),
+            Some("16:9"),
+            Some("unavailable"),
+        )
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn status_leaves_out_what_the_monitor_does_not_have() {
+    let (sammy, _monitor) = paired_with(Options {
+        missing: vec!["gameModeControl".to_owned()],
+        ..Options::default()
+    })
+    .await;
+
+    let listing = stdout(&sammy.run(&["status"]));
+
+    assert_eq!(beside(&listing, "Game Mode"), None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn status_prints_json_when_asked() {
+    let (sammy, _monitor) = paired_with(Options::default()).await;
+
+    let output = sammy.run(&["status", "--json"]);
+
+    let status: Value = serde_json::from_str(&stdout(&output)).unwrap();
+    let capabilities = &status[0]["capabilities"];
+    assert_eq!(
+        (
+            &status[0]["monitor"],
+            &capabilities["brightness"],
+            &capabilities["mute"],
+            &capabilities["picture-size"],
+            &capabilities["color-tone"],
+        ),
+        (
+            &json!("Desk"),
+            &json!(25),
+            &json!(false),
+            &json!("16:9"),
+            &Value::Null,
+        )
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn probe_lists_the_command_for_each_capability_with_what_it_takes() {
+    let (sammy, _monitor) = paired_with(Options::default()).await;
+
+    let listing = stdout(&sammy.run(&["probe"]));
+
+    assert_eq!(
+        (
+            listing.lines().next(),
+            beside(&listing, "sammy contrast").as_deref(),
+            beside(&listing, "sammy shadow-detail").as_deref(),
+            beside(&listing, "sammy mute").as_deref(),
+            beside(&listing, "sammy game-mode").as_deref(),
+            beside(&listing, "sammy picture-mode").as_deref(),
+            beside(&listing, "sammy color-tone").as_deref(),
+        ),
+        (
+            Some("Desk has 26 Capabilities:"),
+            Some("Contrast, 0 to 50"),
+            Some("Shadow Detail, -5 to 5"),
+            Some("Mute, on or off"),
+            Some("Game Mode, such as Off, On, Auto"),
+            Some("Picture Mode, such as Gen_327714"),
+            Some("Color Tone, unavailable right now"),
+        )
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn probe_leaves_out_what_the_monitor_does_not_have() {
+    let (sammy, _monitor) = paired_with(Options {
+        missing: vec!["gameModeControl".to_owned()],
+        ..Options::default()
+    })
+    .await;
+
+    let listing = stdout(&sammy.run(&["probe"]));
+
+    assert_eq!(
+        (listing.lines().next(), beside(&listing, "sammy game-mode")),
+        (Some("Desk has 25 Capabilities:"), None)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn probe_prints_json_when_asked() {
+    let (sammy, _monitor) = paired_with(Options::default()).await;
+
+    let output = sammy.run(&["probe", "--json"]);
+
+    let probed: Value = serde_json::from_str(&stdout(&output)).unwrap();
+    let capabilities = probed[0]["capabilities"].as_array().unwrap();
+    assert_eq!(
+        (
+            &capabilities[0],
+            capabilities
+                .iter()
+                .find(|capability| capability["key"] == "picture-size"),
+            capabilities
+                .iter()
+                .find(|capability| capability["key"] == "mute"),
+        ),
+        (
+            &json!({"key": "brightness", "name": "Brightness", "available": true, "kind": "range", "min": 0, "max": 50}),
+            Some(
+                &json!({"key": "picture-size", "name": "Picture Size", "available": true, "kind": "choice", "values": ["16:9"]})
+            ),
+            Some(&json!({"key": "mute", "name": "Mute", "available": true, "kind": "switch"})),
+        )
+    );
+}
+
+#[test]
+fn help_keeps_the_capability_commands_apart_from_the_others() {
+    let sammy = Sammy::new();
+
+    let help = stdout(&sammy.run(&["--help"]));
+
+    let (commands, capabilities) = help.split_once("Capabilities:").unwrap_or((&help, ""));
+    assert_eq!(
+        (
+            commands.contains("picture-mode"),
+            capabilities.contains("picture-mode"),
+            capabilities.contains("sammy probe"),
+        ),
+        (false, true, true)
+    );
+}

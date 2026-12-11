@@ -8,7 +8,7 @@ SammyDeck is not affiliated with Samsung.
 
 ## Status
 
-Early. What works today is the `sammy` command: finding monitors on the network, pairing, and Brightness, tested against one model: a ViewFinity S9 (LS27C902). The desktop app is still the empty Tauri shell. `.scratch/local-monitor-control/spec.md` describes where this is going.
+Early. What works today is the `sammy` command: finding monitors on the network, pairing, and reading or changing what a monitor reports (Brightness, picture, sound, input, power), tested against one model: a ViewFinity S9 (LS27C902). The desktop app is still the empty Tauri shell. `.scratch/local-monitor-control/spec.md` describes where this is going.
 
 ## The `sammy` command
 
@@ -23,6 +23,11 @@ sammy brightness                     # show Brightness
 sammy brightness 20                  # set it
 sammy brightness +5                  # step it up; -5 steps down
 sammy brightness 30 --monitor desk   # only the monitor whose name contains "desk"
+sammy probe                          # what else your monitor can do, and the command for each
+sammy status                         # everything it reports, at a glance
+sammy mute on                        # a switch takes on or off
+sammy picture-size 4:3               # a choice takes one of the monitor's own words
+sammy tint =-2                       # a negative value needs "=", since -2 alone means two steps down
 sammy list                           # paired monitors
 sammy forget desk                    # forget a pairing
 ```
@@ -30,6 +35,16 @@ sammy forget desk                    # forget a pairing
 `sammy pair` pairs with the monitor it finds on the network and asks which one if there are several. If your network blocks discovery, give the address: `sammy pair 192.168.1.50`. A monitor's address can change; `sammy` then finds the monitor again on its own.
 
 Brightness is on the monitor's own scale of 0 to 50, the number its on-screen menu shows. With several paired monitors a command applies to all of them unless `--monitor` narrows it. Add `--json` for machine-readable output.
+
+### Everything else the monitor can do
+
+SammyDeck keeps no list of what each model supports. `sammy probe` asks your monitor, without changing anything on it, and lists what it answered to, named the way the monitor's English menu names it. Each of those is a command: `sammy contrast` shows it, `sammy contrast 45` changes it.
+
+- A number outside a setting's range is refused before anything is sent.
+- "Unavailable right now" means the monitor has the setting but will not report it at the moment. Some settings only exist in certain picture modes or on certain inputs.
+- For settings that take a word (`picture-mode`, `input`, `sound-mode`), the monitor will not say which words it accepts. `sammy` knows a few, remembers every one it sees your monitor report or accept, and passes any other word on for the monitor to accept or refuse. It never tries values on its own to find out.
+
+How much of this has been confirmed on a real monitor: every setting has been read on a ViewFinity S9, and only Brightness has been changed on one. The ranges of the other settings and the words `sammy` offers before it has learned any are the ones Samsung's menus use, not ones a monitor confirmed. If a command is refused or a range is wrong on your monitor, that is worth an issue.
 
 ## Security
 
@@ -84,6 +99,7 @@ export SAMMY_DECK_CONFIG_DIR=/tmp/sammy-dev SAMMY_DECK_SECRETS=file
 cargo run -p sammy-deck-cli -- discover
 cargo run -p sammy-deck-cli -- pair 127.0.0.1
 cargo run -p sammy-deck-cli -- brightness 40
+cargo run -p sammy-deck-cli -- probe
 ```
 
 The fake monitor announces itself the way a real one does, so `discover` lists it next to whatever real monitors are on your network.
@@ -91,6 +107,8 @@ The fake monitor announces itself the way a real one does, so `discover` lists i
 `SAMMY_DECK_CONFIG_DIR` keeps this away from your real pairings. `SAMMY_DECK_SECRETS=file` stores access tokens in a plain file in that directory instead of the credential store, which would otherwise ask for permission again after every rebuild of an unsigned binary. Do not use it for a real monitor's token.
 
 `SAMMY_DECK_MDNS_PORT` makes `sammy` look for monitors on another mDNS port than the standard 5353. Real monitors only answer on the standard one. The tests use this to give every test a network of its own.
+
+The fake monitor has every setting that answered on the S9, starting at the values the S9 reported. Which values it accepts when written to is made up, since only Brightness was ever written on the real one.
 
 If your monitor behaves differently from the fake one, that is worth an issue: the fake is only as good as the one monitor it was modelled on.
 

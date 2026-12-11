@@ -12,6 +12,7 @@
 #![deny(missing_docs)]
 
 mod brightness;
+mod capability;
 mod client;
 mod device_info;
 mod discovery;
@@ -21,6 +22,7 @@ mod store;
 mod tls;
 
 pub use brightness::Brightness;
+pub use capability::{Capability, Change, Kind, Reading, Value};
 pub use client::{AccessToken, Address, GrantedPairing, MonitorClient};
 pub use device_info::MonitorInfo;
 pub use discovery::{DiscoveredMonitor, Discovery, MDNS_PORT_VARIABLE};

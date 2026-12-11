@@ -5,7 +5,6 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::brightness::Brightness;
 use crate::device_info::MonitorInfo;
 use crate::error::{Error, Result};
 use crate::rpc::{self, Reply};
@@ -176,27 +175,8 @@ impl MonitorClient {
         })
     }
 
-    /// Reads the Monitor's Brightness.
-    pub async fn brightness(&self, token: &AccessToken) -> Result<Brightness> {
-        let reply = self.call_paired("backlightControl", token, None).await?;
-        brightness_in(&reply)
-    }
-
-    /// Changes the Monitor's Brightness and returns the value the Monitor reports back.
-    pub async fn set_brightness(
-        &self,
-        token: &AccessToken,
-        brightness: Brightness,
-    ) -> Result<Brightness> {
-        let change = ("backlight", Value::from(brightness.value()));
-        let reply = self
-            .call_paired("backlightControl", token, Some(change))
-            .await?;
-        brightness_in(&reply)
-    }
-
     /// Calls a method that needs a Pairing, optionally changing one field.
-    async fn call_paired(
+    pub(crate) async fn call_paired(
         &self,
         method: &str,
         token: &AccessToken,
@@ -268,15 +248,6 @@ impl MonitorClient {
     }
 }
 
-fn brightness_in(reply: &Map<String, Value>) -> Result<Brightness> {
-    let value = reply
-        .get("backlight")
-        .and_then(rpc::integer)
-        .ok_or_else(|| Error::UnexpectedResponse(Value::Object(reply.clone()).to_string()))?;
-    Brightness::new(value)
-        .map_err(|_| Error::UnexpectedResponse(format!("Brightness {value} is off the scale")))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -290,8 +261,8 @@ mod tests {
 
     #[test]
     fn address_uses_the_standard_ports_unless_told_otherwise() {
-        let address: Address = serde_json::from_str(r#"{"host":"192.168.1.9"}"#).unwrap();
+        let address: Address = serde_json::from_str(r#"{"host":"192.168.1.50"}"#).unwrap();
 
-        assert_eq!(address, Address::new("192.168.1.9"));
+        assert_eq!(address, Address::new("192.168.1.50"));
     }
 }
