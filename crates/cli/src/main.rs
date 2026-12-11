@@ -8,7 +8,7 @@ use anyhow::{Result, anyhow, bail};
 use clap::{Arg, ArgMatches, CommandFactory, FromArgMatches, Parser, Subcommand};
 use sammy_deck_core::{
     Address, Capability, Change, DiscoveredMonitor, Error, Kind, PairedClient, PairedMonitor,
-    PairingStore, Reading,
+    PairingStore, Reading, Value as Setpoint,
 };
 use serde_json::{Value, json};
 
@@ -20,6 +20,7 @@ const NOTHING_FOUND_ADVICE: &str = "A Monitor has to be switched on and on the s
     sammy pair <HOST>";
 /// The arguments of the command each Capability gets.
 const CHANGE: &str = "change";
+const TO: &str = "to";
 const MONITOR: &str = "monitor";
 const MONITOR_HELP: &str = "Only this Monitor: part of its name, or its id. Default: all of them";
 
@@ -112,7 +113,7 @@ fn capability_command(capability: &'static Capability) -> clap::Command {
     let (takes, about) = match capability.kind {
         Kind::Range { min, max } => (
             if min < 0 {
-                "A value to set (2, or =-2 for a negative one), or a number of steps to move (+1, -1)"
+                "A value to set (2), or a number of steps to move (+1, -1). For a negative value: --to -2"
             } else {
                 "A value to set (20), or a number of steps to move (+5, -5)"
             },
@@ -142,6 +143,15 @@ fn capability_command(capability: &'static Capability) -> clap::Command {
                 .value_parser(move |text: &str| capability.change_from(text)),
         )
         .arg(
+            Arg::new(TO)
+                .long("to")
+                .value_name("VALUE")
+                .help("The value to set, also where a sign would mean steps: --to -2")
+                .allow_negative_numbers(true)
+                .conflicts_with(CHANGE)
+                .value_parser(move |text: &str| capability.value_from(text)),
+        )
+        .arg(
             Arg::new(MONITOR)
                 .short('m')
                 .long("monitor")
@@ -166,10 +176,14 @@ async fn run(arguments: ArgMatches) -> Result<ExitCode> {
     if let Some((key, arguments)) = arguments.subcommand()
         && let Some(capability) = Capability::named(key)
     {
+        let change = arguments
+            .get_one::<Setpoint>(TO)
+            .map(|value| Change::To(value.clone()))
+            .or_else(|| arguments.get_one::<Change>(CHANGE).cloned());
         return show_or_change(
             &store,
             capability,
-            arguments.get_one::<Change>(CHANGE),
+            change.as_ref(),
             arguments.get_one::<String>(MONITOR).map(String::as_str),
             arguments.get_flag("json"),
         )
@@ -351,9 +365,23 @@ async fn show_or_change(
     as_json: bool,
 ) -> Result<ExitCode> {
     let monitors = selected(store.monitors()?, query)?;
-    let outcomes = on_each(store, &monitors, async |_, client| match change {
-        None => client.read(capability).await,
-        Some(change) => client.change(capability, change).await.map(Reading::Value),
+    let outcomes = on_each(store, &monitors, async |monitor, client| {
+        let Some(change) = change else {
+            return client.read(capability).await.map_err(Into::into);
+        };
+        match client.change(capability, change).await {
+            Ok(value) => Ok(Reading::Value(value)),
+            // The Monitor will not list what it accepts, so say what is known.
+            Err(error @ Error::Refused { .. }) => {
+                let known = store.known_values(&monitor.id, capability)?;
+                if known.is_empty() {
+                    Err(error.into())
+                } else {
+                    Err(anyhow!("{error}. Known values: {}", known.join(", ")))
+                }
+            }
+            Err(error) => Err(error.into()),
+        }
     })
     .await;
     Ok(reported(
@@ -368,7 +396,10 @@ async fn show_or_change(
 /// Shows what every Capability of each Monitor is at.
 async fn status(store: &PairingStore, query: Option<&str>, as_json: bool) -> Result<ExitCode> {
     let monitors = selected(store.monitors()?, query)?;
-    let outcomes = on_each(store, &monitors, async |_, client| client.status().await).await;
+    let outcomes = on_each(store, &monitors, async |_, client| {
+        client.status().await.map_err(Into::into)
+    })
+    .await;
     Ok(reported(
         &monitors,
         outcomes,
@@ -409,7 +440,7 @@ async fn probe(store: &PairingStore, query: Option<&str>, as_json: bool) -> Resu
                 values: store.known_values(&monitor.id, capability)?,
             });
         }
-        Ok(probed)
+        anyhow::Ok(probed)
     })
     .await;
     Ok(reported(
@@ -475,47 +506,29 @@ impl Probed {
 async fn on_each<T>(
     store: &PairingStore,
     monitors: &[PairedMonitor],
-    action: impl AsyncFn(&PairedMonitor, &PairedClient<'_>) -> sammy_deck_core::Result<T>,
+    action: impl AsyncFn(&PairedMonitor, &PairedClient<'_>) -> Result<T>,
 ) -> Vec<Result<T>> {
     let mut outcomes = Vec::new();
     for monitor in monitors {
         let outcome = match store.open(monitor) {
             Ok(client) => action(monitor, &client)
                 .await
-                .map_err(|error| explained(store, monitor, &client.address().host, error)),
-            Err(error) => Err(explained(store, monitor, &monitor.address.host, error)),
+                .map_err(|error| with_advice(error, &client.address().host)),
+            Err(error) => Err(with_advice(error.into(), &monitor.address.host)),
         };
         outcomes.push(outcome);
     }
     outcomes
 }
 
-/// `error` with what to do about it, where there is something to do.
-fn explained(
-    store: &PairingStore,
-    monitor: &PairedMonitor,
-    host: &str,
-    error: Error,
-) -> anyhow::Error {
-    match &error {
-        // The only way out of these is a new Pairing, so say how. The address is
-        // the one the Monitor is at now, which may not be the recorded one.
-        Error::PairingRejected | Error::MissingToken | Error::CertificateMismatch => {
+/// `error` with how to pair again, if a new Pairing is the only way out of it.
+/// `host` is where the Monitor is now, which may not be its recorded address.
+fn with_advice(error: anyhow::Error, host: &str) -> anyhow::Error {
+    match error.downcast_ref::<Error>() {
+        Some(Error::PairingRejected | Error::MissingToken | Error::CertificateMismatch) => {
             anyhow!("{error}. Pair again: sammy pair {host}")
         }
-        Error::Refused { capability, .. } => {
-            let known = Capability::all()
-                .iter()
-                .find(|known| known.name == *capability)
-                .and_then(|capability| store.known_values(&monitor.id, capability).ok())
-                .unwrap_or_default();
-            if known.is_empty() {
-                error.into()
-            } else {
-                anyhow!("{error}. Known values: {}", known.join(", "))
-            }
-        }
-        _ => error.into(),
+        _ => error,
     }
 }
 
@@ -577,15 +590,17 @@ fn shown(reading: &Reading) -> String {
     match reading {
         Reading::Value(value) => value.to_string(),
         Reading::Unavailable => "unavailable".to_owned(),
+        Reading::Unrecognized(answer) => answer.clone(),
     }
 }
 
 fn as_json_value(reading: &Reading) -> Value {
     match reading {
-        Reading::Value(sammy_deck_core::Value::Number(number)) => json!(number),
-        Reading::Value(sammy_deck_core::Value::Switch(on)) => json!(on),
-        Reading::Value(sammy_deck_core::Value::Choice(word)) => json!(word),
+        Reading::Value(Setpoint::Number(number)) => json!(number),
+        Reading::Value(Setpoint::Switch(on)) => json!(on),
+        Reading::Value(Setpoint::Choice(word)) => json!(word),
         Reading::Unavailable => Value::Null,
+        Reading::Unrecognized(answer) => json!(answer),
     }
 }
 

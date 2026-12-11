@@ -151,6 +151,10 @@ struct Learned {
     /// The keys of the Capabilities it had when it was last probed, if it was.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     probed: Option<Vec<String>>,
+    /// The keys of every Capability it was asked for in that probe. A later
+    /// release that knows more Capabilities sees from this that it has to ask again.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    asked: Vec<String>,
     /// The values each choice has been seen to hold or accept, by key.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     seen: BTreeMap<String, Vec<String>>,
@@ -266,11 +270,13 @@ impl PairingStore {
         if found {
             write_json(&self.monitors_path(), &MonitorsFile { monitors })?;
         }
+        // The token goes first: it is the one thing that must not outlive the
+        // Pairing, whatever state the rest is in.
+        self.secrets.delete(monitor_id)?;
         let mut learned = self.learned()?;
         if learned.remove(monitor_id).is_some() {
             write_json(&self.learned_path(), &learned)?;
         }
-        self.secrets.delete(monitor_id)?;
         Ok(found)
     }
 
@@ -292,15 +298,27 @@ impl PairingStore {
     }
 
     /// The Capabilities a paired Monitor had when it was last probed, in the order
-    /// they are shown. `None` if it has not been probed yet.
+    /// they are shown. `None` if it has not been probed yet, or was probed before
+    /// SammyDeck knew all the Capabilities it knows now.
     pub fn capabilities(&self, monitor_id: &str) -> Result<Option<Vec<&'static Capability>>> {
-        let Some(probed) = self.learned()?.remove(monitor_id).and_then(|of| of.probed) else {
+        let Some(learned) = self.learned()?.remove(monitor_id) else {
             return Ok(None);
         };
+        let Some(probed) = learned.probed else {
+            return Ok(None);
+        };
+        let has =
+            |keys: &[String], capability: &Capability| keys.iter().any(|key| key == capability.key);
+        if !Capability::all()
+            .iter()
+            .all(|capability| has(&learned.asked, capability))
+        {
+            return Ok(None);
+        }
         Ok(Some(
             Capability::all()
                 .iter()
-                .filter(|capability| probed.iter().any(|key| key == capability.key))
+                .filter(|capability| has(&probed, capability))
                 .collect(),
         ))
     }
@@ -313,12 +331,7 @@ impl PairingStore {
             return Ok(Vec::new());
         };
         let mut known: Vec<String> = candidates.iter().map(|&word| word.to_owned()).collect();
-        let seen = self
-            .learned()?
-            .remove(monitor_id)
-            .and_then(|mut of| of.seen.remove(capability.key))
-            .unwrap_or_default();
-        for word in seen {
+        for word in self.seen_values(monitor_id, capability)? {
             if !known.contains(&word) {
                 known.push(word);
             }
@@ -326,39 +339,52 @@ impl PairingStore {
         Ok(known)
     }
 
-    /// Remembers which Capabilities a Monitor turned out to have.
-    fn remember_probe(&self, monitor_id: &str, found: &[&'static Capability]) -> Result<()> {
-        let _exclusive = self.exclusive()?;
-        let mut learned = self.learned()?;
-        learned.entry(monitor_id.to_owned()).or_default().probed = Some(
-            found
-                .iter()
-                .map(|capability| capability.key.to_owned())
-                .collect(),
-        );
-        write_json(&self.learned_path(), &learned)
+    /// The values a paired Monitor has itself been seen to hold or accept for a
+    /// choice. Unlike the ones SammyDeck ships with, their spelling is confirmed.
+    fn seen_values(&self, monitor_id: &str, capability: &Capability) -> Result<Vec<String>> {
+        Ok(self
+            .learned()?
+            .remove(monitor_id)
+            .and_then(|mut learned| learned.seen.remove(capability.key))
+            .unwrap_or_default())
     }
 
-    /// Remembers a value a choice was seen to hold or accept, unless it is known.
+    /// Remembers which Capabilities a Monitor turned out to have.
+    fn remember_probe(&self, monitor_id: &str, found: &[&'static Capability]) -> Result<()> {
+        self.learn(monitor_id, |learned| {
+            learned.probed = Some(keys_of(found.iter().copied()));
+            learned.asked = keys_of(Capability::all());
+        })
+    }
+
+    /// Remembers a value a choice was seen to hold or accept. One that SammyDeck
+    /// ships with is remembered too: seeing it is what confirms its spelling.
     fn remember_value(&self, monitor_id: &str, capability: &Capability, word: &str) -> Result<()> {
         if self
-            .known_values(monitor_id, capability)?
+            .seen_values(monitor_id, capability)?
             .iter()
-            .any(|known| known == word)
+            .any(|seen| seen == word)
         {
             return Ok(());
         }
+        self.learn(monitor_id, |learned| {
+            let seen = learned.seen.entry(capability.key.to_owned()).or_default();
+            if !seen.iter().any(|known| known == word) {
+                seen.push(word.to_owned());
+            }
+        })
+    }
+
+    /// Adds to what is known about a paired Monitor. Does nothing for a Monitor
+    /// whose Pairing has been forgotten in the meantime: what was learned about
+    /// it went with the Pairing, and must not come back for whoever pairs next.
+    fn learn(&self, monitor_id: &str, add: impl FnOnce(&mut Learned)) -> Result<()> {
         let _exclusive = self.exclusive()?;
-        let mut learned = self.learned()?;
-        let seen = learned
-            .entry(monitor_id.to_owned())
-            .or_default()
-            .seen
-            .entry(capability.key.to_owned())
-            .or_default();
-        if !seen.iter().any(|known| known == word) {
-            seen.push(word.to_owned());
+        if !self.monitors()?.iter().any(|known| known.id == monitor_id) {
+            return Ok(());
         }
+        let mut learned = self.learned()?;
+        add(learned.entry(monitor_id.to_owned()).or_default());
         write_json(&self.learned_path(), &learned)
     }
 
@@ -383,8 +409,9 @@ impl PairingStore {
     }
 
     /// Keeps every other SammyDeck program of this user, and every other part of
-    /// this one, from changing the list of Monitors until the returned file is
-    /// dropped. Reading the list, changing it and writing it back happens under it.
+    /// this one, from changing the list of Monitors, or what has been learned
+    /// about them, until the returned file is dropped. Reading either, changing
+    /// it and writing it back happens under it.
     fn exclusive(&self) -> Result<fs::File> {
         fs::create_dir_all(&self.dir).map_err(|source| storage_error(&self.dir, source))?;
         let path = self.dir.join(LOCK_FILE);
@@ -438,15 +465,17 @@ impl PairedClient<'_> {
             Err(Error::Rpc { .. }) => return Ok(Reading::Unavailable),
             Err(other) => return Err(other),
         };
-        let value = self.understood(capability, &reply)?;
-        Ok(Reading::Value(value))
+        Ok(match capability.value_in(&reply) {
+            Some(value) => Reading::Value(self.remembered(capability, value)),
+            None => Reading::Unrecognized(capability.raw_in(&reply)),
+        })
     }
 
     /// Changes a Capability and returns the value the Monitor reports back.
     ///
     /// A value the Capability cannot have is refused here, before anything is
-    /// sent. A choice typed in another case than the Monitor uses is sent the
-    /// way the Monitor words it, if that is known.
+    /// sent. A choice typed in another case than the Monitor has been seen to
+    /// use is sent the way the Monitor words it.
     pub async fn change(&self, capability: &Capability, change: &Change) -> Result<Value> {
         let target = match change {
             Change::To(Value::Choice(word)) => Value::Choice(self.worded(capability, word)?),
@@ -458,11 +487,30 @@ impl PairedClient<'_> {
                         capability.name
                     )));
                 };
-                let Reading::Value(Value::Number(current)) = self.read(capability).await? else {
-                    return Err(Error::Unavailable {
-                        capability: capability.name,
-                    });
+                let current = match self.read(capability).await? {
+                    Reading::Value(Value::Number(current)) => current,
+                    Reading::Unavailable => {
+                        return Err(Error::Unavailable {
+                            capability: capability.name,
+                        });
+                    }
+                    Reading::Value(other) => {
+                        return Err(Error::UnexpectedResponse(other.to_string()));
+                    }
+                    Reading::Unrecognized(answer) => {
+                        return Err(Error::UnexpectedResponse(answer));
+                    }
                 };
+                // The scale may be a guess. Clamping a value that is off it would
+                // throw the Monitor to one end of the guess.
+                if !(min..=max).contains(&current) {
+                    return Err(Error::OffTheScale {
+                        capability: capability.name,
+                        value: current,
+                        min,
+                        max,
+                    });
+                }
                 let target = current.saturating_add(*steps).clamp(min, max);
                 if target == current {
                     return Ok(Value::Number(current));
@@ -471,25 +519,37 @@ impl PairedClient<'_> {
             }
         };
         let Some(sent) = capability.on_the_wire(&target) else {
-            return Err(Error::InvalidValue(match target {
-                Value::Number(number) => capability.out_of_range(number),
-                other => format!("{} cannot be set to {other}", capability.name),
-            }));
+            return Err(capability.cannot_be(&target));
         };
         match self
             .call(capability.method, Some((capability.field, sent)))
             .await
         {
-            Ok(reply) => self.understood(capability, &reply),
+            Ok(reply) => capability
+                .value_in(&reply)
+                .map(|value| self.remembered(capability, value))
+                .ok_or_else(|| Error::UnexpectedResponse(capability.raw_in(&reply))),
             Err(Error::Rpc { code, .. }) if code == rpc::METHOD_NOT_FOUND => {
                 Err(Error::MissingCapability {
                     capability: capability.name,
                 })
             }
-            Err(Error::Rpc { .. }) => Err(Error::Refused {
-                capability: capability.name,
-                value: target.to_string(),
-            }),
+            Err(Error::Rpc { code, message, .. }) => {
+                // The Monitor says no in the same words whether it minds the value
+                // or the moment. Asking it for the value tells the two apart.
+                if matches!(self.read(capability).await, Ok(Reading::Unavailable)) {
+                    Err(Error::Unavailable {
+                        capability: capability.name,
+                    })
+                } else {
+                    Err(Error::Refused {
+                        capability: capability.name,
+                        value: target.to_string(),
+                        code,
+                        message,
+                    })
+                }
+            }
             Err(other) => Err(other),
         }
     }
@@ -536,6 +596,7 @@ impl PairedClient<'_> {
             Reading::Unavailable => Err(Error::Unavailable {
                 capability: Capability::brightness().name,
             }),
+            Reading::Unrecognized(answer) => Err(Error::UnexpectedResponse(answer)),
         }
     }
 
@@ -555,26 +616,26 @@ impl PairedClient<'_> {
         on_the_brightness_scale(&reported)
     }
 
-    /// The value in the Monitor's answer. A value of a choice is remembered.
-    fn understood(&self, capability: &Capability, reply: &Map<String, Json>) -> Result<Value> {
-        let value = capability
-            .value_in(reply)
-            .ok_or_else(|| Error::UnexpectedResponse(Json::Object(reply.clone()).to_string()))?;
+    /// `value` as the Monitor answered it, after remembering it if it is the
+    /// value of a choice.
+    fn remembered(&self, capability: &Capability, value: Value) -> Value {
         if let Value::Choice(word) = &value {
             // Not being able to remember a value must not fail the call that saw it.
             let _ = self
                 .store
                 .remember_value(&self.monitor.id, capability, word);
         }
-        Ok(value)
+        value
     }
 
-    /// `word` the way the Monitor is known to spell it, or as it was typed.
+    /// `word` the way the Monitor has been seen to spell it, or as it was typed.
+    /// The values SammyDeck ships with do not count: their spelling is a guess
+    /// until the Monitor confirms it, and must not replace what was typed.
     fn worded(&self, capability: &Capability, word: &str) -> Result<String> {
-        let known = self.store.known_values(&self.monitor.id, capability)?;
-        Ok(known
+        let seen = self.store.seen_values(&self.monitor.id, capability)?;
+        Ok(seen
             .into_iter()
-            .find(|known| known.eq_ignore_ascii_case(word))
+            .find(|seen| seen.eq_ignore_ascii_case(word))
             .unwrap_or_else(|| word.to_owned()))
     }
 
@@ -648,6 +709,13 @@ impl PairedClient<'_> {
         *self.client.lock().unwrap_or_else(PoisonError::into_inner) = elsewhere;
         retried
     }
+}
+
+fn keys_of<'a>(capabilities: impl IntoIterator<Item = &'a Capability>) -> Vec<String> {
+    capabilities
+        .into_iter()
+        .map(|capability| capability.key.to_owned())
+        .collect()
 }
 
 fn on_the_brightness_scale(value: &Value) -> Result<Brightness> {

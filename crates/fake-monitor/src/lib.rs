@@ -29,7 +29,7 @@
 //!   needs a parameter it did not get with "Invalid params".
 //!
 //! It has the methods that answered on the S9, starting from the values the S9
-//! reported: see [`observed_settings`].
+//! reported: see [`observed_capabilities`].
 //!
 //! Not observed on a real Monitor, and made up here:
 //!
@@ -81,7 +81,7 @@ const METHODS_NEEDING_PARAMETERS: &[&str] = &[
     "channelUpDnControl",
 ];
 
-/// What a setting can be written to.
+/// What a Capability of the fake can be written to.
 #[derive(Debug)]
 enum Accepts {
     Range(i64, i64),
@@ -90,22 +90,22 @@ enum Accepts {
 
 /// One thing the monitor reports and lets be changed.
 #[derive(Debug)]
-struct Setting {
+struct FakeCapability {
     method: &'static str,
     field: &'static str,
     value: Value,
     accepts: Accepts,
 }
 
-/// The settings that answered on a ViewFinity S9, with the values it reported.
-fn observed_settings(brightness: u8) -> Vec<Setting> {
-    let range = |method, field, value: i64, min, max| Setting {
+/// The Capabilities that answered on a ViewFinity S9, with the values it reported.
+fn observed_capabilities(brightness: u8) -> Vec<FakeCapability> {
+    let range = |method, field, value: i64, min, max| FakeCapability {
         method,
         field,
         value: json!(value),
         accepts: Accepts::Range(min, max),
     };
-    let words = |method, field, value: &str, accepted| Setting {
+    let words = |method, field, value: &str, accepted| FakeCapability {
         method,
         field,
         value: json!(value),
@@ -267,7 +267,7 @@ impl Default for Options {
 #[derive(Debug)]
 struct Inner {
     options: Options,
-    settings: Vec<Setting>,
+    capabilities: Vec<FakeCapability>,
     /// The one access token currently honoured.
     token: Option<String>,
     pairings_granted: usize,
@@ -304,7 +304,7 @@ impl FakeMonitor {
         let (ip_control_port, device_info_port) =
             (options.ip_control_port, options.device_info_port);
         let inner = Arc::new(Mutex::new(Inner {
-            settings: observed_settings(options.brightness),
+            capabilities: observed_capabilities(options.brightness),
             options,
             token: None,
             pairings_granted: 0,
@@ -361,10 +361,10 @@ impl FakeMonitor {
     /// `contrast` or `pictureMode`. Null for a field it does not have.
     pub fn reported(&self, field: &str) -> Value {
         self.lock()
-            .settings
+            .capabilities
             .iter()
-            .find(|setting| setting.field == field)
-            .map_or(Value::Null, |setting| setting.value.clone())
+            .find(|capability| capability.field == field)
+            .map_or(Value::Null, |capability| capability.value.clone())
     }
 
     /// Everything the monitor currently reports, by field.
@@ -372,22 +372,29 @@ impl FakeMonitor {
         let inner = self.lock();
         Value::Object(
             inner
-                .settings
+                .capabilities
                 .iter()
-                .map(|setting| (setting.field.to_owned(), setting.value.clone()))
+                .map(|capability| (capability.field.to_owned(), capability.value.clone()))
                 .collect(),
         )
     }
 
     /// Changes Brightness behind SammyDeck's back, as the remote control would.
     pub fn set_brightness(&self, brightness: u8) {
+        self.set_reported("backlight", json!(brightness));
+    }
+
+    /// Makes the monitor report `value` for the field of that name from now on,
+    /// whether or not it would accept that value when written to. This is how a
+    /// test stands in for a model that answers differently from the S9.
+    pub fn set_reported(&self, field: &str, value: Value) {
         let mut inner = self.lock();
-        if let Some(setting) = inner
-            .settings
+        if let Some(capability) = inner
+            .capabilities
             .iter_mut()
-            .find(|setting| setting.field == "backlight")
+            .find(|capability| capability.field == field)
         {
-            setting.value = json!(brightness);
+            capability.value = value;
         }
     }
 
@@ -778,12 +785,12 @@ fn answer(inner: &mut Inner, body: &[u8]) -> Value {
     {
         return error(&id, METHOD_NOT_FOUND);
     }
-    if let Some(setting) = inner
-        .settings
+    if let Some(capability) = inner
+        .capabilities
         .iter_mut()
-        .find(|setting| setting.method == method)
+        .find(|capability| capability.method == method)
     {
-        return read_or_write(setting, &id, params);
+        return read_or_write(capability, &id, params);
     }
     if REFUSING_METHODS.contains(&method) {
         return error(&id, SERVER_ERROR);
@@ -794,12 +801,12 @@ fn answer(inner: &mut Inner, body: &[u8]) -> Value {
     error(&id, METHOD_NOT_FOUND)
 }
 
-/// Reports a setting, or changes it when the request carries its field.
-fn read_or_write(setting: &mut Setting, id: &str, params: &Map<String, Value>) -> Value {
-    let Some(requested) = params.get(setting.field) else {
-        return result(id, json!({ setting.field: setting.value }));
+/// Reports a capability, or changes it when the request carries its field.
+fn read_or_write(capability: &mut FakeCapability, id: &str, params: &Map<String, Value>) -> Value {
+    let Some(requested) = params.get(capability.field) else {
+        return result(id, json!({ capability.field: capability.value }));
     };
-    let accepted = match setting.accepts {
+    let accepted = match capability.accepts {
         Accepts::Range(min, max) => {
             let number = match requested {
                 Value::Number(number) => number.as_i64(),
@@ -817,9 +824,9 @@ fn read_or_write(setting: &mut Setting, id: &str, params: &Map<String, Value>) -
     };
     match accepted {
         Some(value) => {
-            setting.value = value;
+            capability.value = value;
             // Echoed in the form it was written in.
-            result(id, json!({ setting.field: requested }))
+            result(id, json!({ capability.field: requested }))
         }
         None => error(id, SERVER_ERROR),
     }

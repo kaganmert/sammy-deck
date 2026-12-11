@@ -32,6 +32,18 @@ _Avoid_: Connection, login, registration
 A single thing a particular Monitor can be asked to report or change, such as Brightness, Volume or Game Mode. Which Capabilities exist differs from Monitor to Monitor.
 _Avoid_: Feature, setting, method
 
+**Kind**:
+What the values of a Capability look like: a **range** (a whole number between two ends, on the Monitor's own scale), a **switch** (on or off) or a **choice** (one of a set of words that the Monitor does not list).
+_Avoid_: Type, slider, toggle, dropdown, enum
+
+**Probe**:
+Asking a Monitor, without changing anything on it, which Capabilities it has.
+_Avoid_: Scan, detect, trial
+
+**Unavailable**:
+Said of a Capability a Monitor has but will not report or change right now, for instance because of the picture mode it is in. Not the same as a Capability the Monitor does not have.
+_Avoid_: Unsupported, disabled, missing
+
 **Brightness**:
 The light output of a Monitor's panel, on the Monitor's own scale of 0 to 50. It is the setting the Monitor's on-screen menu calls Brightness.
 _Avoid_: Backlight, luminance

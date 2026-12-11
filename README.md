@@ -8,7 +8,7 @@ SammyDeck is not affiliated with Samsung.
 
 ## Status
 
-Early. What works today is the `sammy` command: finding monitors on the network, pairing, and reading or changing what a monitor reports (Brightness, picture, sound, input, power), tested against one model: a ViewFinity S9 (LS27C902). The desktop app is still the empty Tauri shell. `.scratch/local-monitor-control/spec.md` describes where this is going.
+Early. What works today is the `sammy` command: finding monitors on the network, pairing, and reading or changing what a monitor reports (Brightness, picture, sound, input, power). It has been tried on one model, a ViewFinity S9 (LS27C902), where everything was read and only Brightness was changed. The desktop app is still the empty Tauri shell. `.scratch/local-monitor-control/spec.md` describes where this is going.
 
 ## The `sammy` command
 
@@ -26,8 +26,8 @@ sammy brightness 30 --monitor desk   # only the monitor whose name contains "des
 sammy probe                          # what else your monitor can do, and the command for each
 sammy status                         # everything it reports, at a glance
 sammy mute on                        # a switch takes on or off
-sammy picture-size 4:3               # a choice takes one of the monitor's own words
-sammy tint =-2                       # a negative value needs "=", since -2 alone means two steps down
+sammy game-mode Off                  # a choice takes one of the monitor's own words
+sammy tint --to -2                   # a negative value needs --to, since -2 alone means two steps down
 sammy list                           # paired monitors
 sammy forget desk                    # forget a pairing
 ```
@@ -38,13 +38,20 @@ Brightness is on the monitor's own scale of 0 to 50, the number its on-screen me
 
 ### Everything else the monitor can do
 
-SammyDeck keeps no list of what each model supports. `sammy probe` asks your monitor, without changing anything on it, and lists what it answered to, named the way the monitor's English menu names it. Each of those is a command: `sammy contrast` shows it, `sammy contrast 45` changes it.
+SammyDeck calls each thing a monitor can report or change a Capability, and keeps no list of which model has which. `sammy probe` asks your monitor, without changing anything on it, and lists the Capabilities it answered to, under the names Samsung's English menus use. Each of those is a command: `sammy contrast` shows it, `sammy contrast 45` changes it.
 
-- A number outside a setting's range is refused before anything is sent.
-- "Unavailable right now" means the monitor has the setting but will not report it at the moment. Some settings only exist in certain picture modes or on certain inputs.
-- For settings that take a word (`picture-mode`, `input`, `sound-mode`), the monitor will not say which words it accepts. `sammy` knows a few, remembers every one it sees your monitor report or accept, and passes any other word on for the monitor to accept or refuse. It never tries values on its own to find out.
+- A number outside a Capability's range is refused before anything is sent.
+- "Unavailable right now" means the monitor has the Capability but will not report or change it at the moment. Some only exist in certain picture modes or on certain inputs.
+- For a Capability that takes a word (`picture-mode`, `input`, `sound-mode`), the monitor will not say which words it accepts. `sammy` knows a few, remembers every one it sees your monitor report or accept, and passes any other word on for the monitor to accept or refuse. It never tries values on its own to find out.
 
-How much of this has been confirmed on a real monitor: every setting has been read on a ViewFinity S9, and only Brightness has been changed on one. The ranges of the other settings and the words `sammy` offers before it has learned any are the ones Samsung's menus use, not ones a monitor confirmed. If a command is refused or a range is wrong on your monitor, that is worth an issue.
+How much of this has been confirmed on a real monitor, a ViewFinity S9:
+
+- 21 Capabilities reported a value. Five more (`color-tone`, `color-space`, `local-dimming`, `peak-brightness`, `film-mode`) only ever answered that they are unavailable.
+- Only Brightness has been changed, and only its range of 0 to 50 is confirmed.
+- The other ranges, and the words `sammy` offers before it has learned any, are the ones Samsung's menus use. If your monitor reports a value outside one of these ranges, `sammy` shows it and declines to step it.
+- Some names are guesses: `shadow-detail` (the protocol only calls it `brightness`), `sound-output`, and the five that were unavailable.
+
+If a command is refused, or a range or a name is wrong on your monitor, that is worth an issue.
 
 ## Security
 
@@ -108,7 +115,7 @@ The fake monitor announces itself the way a real one does, so `discover` lists i
 
 `SAMMY_DECK_MDNS_PORT` makes `sammy` look for monitors on another mDNS port than the standard 5353. Real monitors only answer on the standard one. The tests use this to give every test a network of its own.
 
-The fake monitor has every setting that answered on the S9, starting at the values the S9 reported. Which values it accepts when written to is made up, since only Brightness was ever written on the real one.
+The fake monitor has every Capability that answered on the S9, starting at the values the S9 reported (Brightness aside, which starts at 25). Which values it accepts when written to is made up, since only Brightness was ever written on the real one.
 
 If your monitor behaves differently from the fake one, that is worth an issue: the fake is only as good as the one monitor it was modelled on.
 

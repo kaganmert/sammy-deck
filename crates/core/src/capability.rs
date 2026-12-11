@@ -8,6 +8,7 @@ use std::fmt;
 
 use serde_json::{Map, Value as Json};
 
+use crate::error::{Error, Result};
 use crate::rpc;
 
 /// A single thing a Monitor can be asked to report or change.
@@ -90,6 +91,10 @@ pub enum Reading {
     /// The Monitor has it but will not report it right now. Some are only
     /// available in certain picture modes or with certain Inputs.
     Unavailable,
+    /// The Monitor answered with something SammyDeck does not know how to read,
+    /// such as a word for a switch that is neither its on nor its off. Carries
+    /// the answer as it came.
+    Unrecognized(String),
 }
 
 const fn range(
@@ -326,49 +331,73 @@ impl Capability {
     /// Understands what somebody typed as a change to this Capability.
     ///
     /// A range takes a number to set (`20`) or a signed number of steps to move
-    /// (`+5`, `-5`). Since a leading sign means steps, a negative value is set
-    /// with an equals sign (`=-5`). A switch takes `on` or `off`. A choice takes
-    /// any word; whether the Monitor accepts it is for the Monitor to say.
-    pub fn change_from(&self, text: &str) -> Result<Change, String> {
-        match self.kind {
-            Kind::Range { min, max } => {
-                let (number, is_step) = match text.strip_prefix('=') {
-                    Some(number) => (number, false),
-                    None => (text, text.starts_with(['+', '-'])),
-                };
-                let number: i64 = number.parse().map_err(|_| {
-                    if min < 0 {
-                        "expected a number such as 2, =-2, +1 or -1".to_owned()
-                    } else {
-                        "expected a number such as 20, +5 or -5".to_owned()
-                    }
-                })?;
-                if is_step {
-                    Ok(Change::By(number))
-                } else if (min..=max).contains(&number) {
-                    Ok(Change::To(Value::Number(number)))
-                } else {
-                    Err(self.out_of_range(number))
-                }
-            }
-            Kind::Switch { .. } => match text.to_lowercase().as_str() {
-                "on" => Ok(Change::To(Value::Switch(true))),
-                "off" => Ok(Change::To(Value::Switch(false))),
-                _ => Err("expected on or off".to_owned()),
-            },
-            Kind::Choice { .. } if text.trim().is_empty() => Err("expected a value".to_owned()),
-            Kind::Choice { .. } => Ok(Change::To(Value::Choice(text.to_owned()))),
+    /// (`+5`, `-5`). Anything else is a value: see [`Capability::value_from`].
+    pub fn change_from(&self, text: &str) -> Result<Change> {
+        let Kind::Range { .. } = self.kind else {
+            return self.value_from(text).map(Change::To);
+        };
+        let number: i64 = text.parse().map_err(|_| {
+            Error::InvalidValue("expected a number such as 20, +5 or -5".to_owned())
+        })?;
+        if text.starts_with(['+', '-']) {
+            Ok(Change::By(number))
+        } else {
+            self.on_the_scale(number).map(Change::To)
         }
     }
 
-    /// Why `number` cannot be a value of this range.
-    pub(crate) fn out_of_range(&self, number: i64) -> String {
+    /// Understands what somebody typed as a value of this Capability.
+    ///
+    /// A range takes a number, which a sign does not turn into steps: this is
+    /// how a negative value is set. A switch takes `on` or `off`. A choice takes
+    /// any word; whether the Monitor accepts it is for the Monitor to say.
+    pub fn value_from(&self, text: &str) -> Result<Value> {
         match self.kind {
-            Kind::Range { min, max } => format!(
+            Kind::Range { .. } => {
+                let number: i64 = text.parse().map_err(|_| {
+                    Error::InvalidValue("expected a number such as 20 or -2".to_owned())
+                })?;
+                self.on_the_scale(number)
+            }
+            Kind::Switch { .. } => match text.to_lowercase().as_str() {
+                "on" => Ok(Value::Switch(true)),
+                "off" => Ok(Value::Switch(false)),
+                _ => Err(Error::InvalidValue("expected on or off".to_owned())),
+            },
+            Kind::Choice { .. } if text.trim().is_empty() => {
+                Err(Error::InvalidValue("expected a value".to_owned()))
+            }
+            Kind::Choice { .. } => Ok(Value::Choice(text.to_owned())),
+        }
+    }
+
+    /// `number` as a value of this Capability, if it is on its scale.
+    fn on_the_scale(&self, number: i64) -> Result<Value> {
+        let value = Value::Number(number);
+        match self.on_the_wire(&value) {
+            Some(_) => Ok(value),
+            None => Err(self.cannot_be(&value)),
+        }
+    }
+
+    /// Why this Capability cannot be set to `value`.
+    pub(crate) fn cannot_be(&self, value: &Value) -> Error {
+        Error::InvalidValue(match (self.kind, value) {
+            (Kind::Range { min, max }, Value::Number(number)) => format!(
                 "{} must be between {min} and {max}, got {number}",
                 self.name
             ),
-            _ => format!("{} does not take a number", self.name),
+            _ => format!("{} cannot be set to {value}", self.name),
+        })
+    }
+
+    /// The field of a Monitor's answer that should carry the value, as it came:
+    /// for showing an answer that [`Capability::value_in`] could not read.
+    pub(crate) fn raw_in(&self, reply: &Map<String, Json>) -> String {
+        match reply.get(self.field) {
+            Some(Json::String(word)) => word.clone(),
+            Some(other) => other.to_string(),
+            None => Json::Object(reply.clone()).to_string(),
         }
     }
 
@@ -431,10 +460,23 @@ mod tests {
         );
     }
 
+    /// What `text` is taken to mean, or why it means nothing.
+    fn change(key: &str, text: &str) -> std::result::Result<Change, String> {
+        capability(key)
+            .change_from(text)
+            .map_err(|error| error.to_string())
+    }
+
+    fn value(key: &str, text: &str) -> std::result::Result<Value, String> {
+        capability(key)
+            .value_from(text)
+            .map_err(|error| error.to_string())
+    }
+
     #[test]
     fn a_bare_number_sets_a_range() {
         assert_eq!(
-            capability("brightness").change_from("20"),
+            change("brightness", "20"),
             Ok(Change::To(Value::Number(20)))
         );
     }
@@ -442,26 +484,23 @@ mod tests {
     #[test]
     fn a_signed_number_steps_a_range() {
         assert_eq!(
-            (
-                capability("brightness").change_from("+5"),
-                capability("brightness").change_from("-5")
-            ),
+            (change("brightness", "+5"), change("brightness", "-5")),
             (Ok(Change::By(5)), Ok(Change::By(-5)))
         );
     }
 
     #[test]
-    fn an_equals_sign_sets_a_negative_value() {
+    fn a_signed_number_asked_for_as_a_value_is_that_value() {
         assert_eq!(
-            capability("tint").change_from("=-5"),
-            Ok(Change::To(Value::Number(-5)))
+            (value("tint", "-5"), value("tint", "+5")),
+            (Ok(Value::Number(-5)), Ok(Value::Number(5)))
         );
     }
 
     #[test]
     fn a_value_above_a_range_is_refused_before_reaching_the_monitor() {
         assert_eq!(
-            capability("brightness").change_from("51"),
+            change("brightness", "51"),
             Err("Brightness must be between 0 and 50, got 51".to_owned())
         );
     }
@@ -469,23 +508,23 @@ mod tests {
     #[test]
     fn a_value_below_a_range_is_refused_before_reaching_the_monitor() {
         assert_eq!(
-            capability("tint").change_from("=-16"),
+            value("tint", "-16"),
             Err("Tint (G/R) must be between -15 and 15, got -16".to_owned())
         );
     }
 
     #[test]
     fn something_that_is_not_a_number_is_not_a_change_to_a_range() {
-        assert!(capability("brightness").change_from("bright").is_err());
+        assert_eq!(
+            change("brightness", "bright"),
+            Err("expected a number such as 20, +5 or -5".to_owned())
+        );
     }
 
     #[test]
     fn a_switch_takes_on_or_off_in_any_case() {
         assert_eq!(
-            (
-                capability("mute").change_from("ON"),
-                capability("mute").change_from("off")
-            ),
+            (change("mute", "ON"), change("mute", "off")),
             (
                 Ok(Change::To(Value::Switch(true))),
                 Ok(Change::To(Value::Switch(false)))
@@ -495,18 +534,22 @@ mod tests {
 
     #[test]
     fn a_switch_takes_nothing_else() {
-        assert_eq!(
-            capability("mute").change_from("loud"),
-            Err("expected on or off".to_owned())
-        );
+        assert_eq!(change("mute", "loud"), Err("expected on or off".to_owned()));
     }
 
     #[test]
     fn a_choice_takes_any_word() {
         assert_eq!(
-            capability("picture-mode").change_from("Movie"),
+            change("picture-mode", "Movie"),
             Ok(Change::To(Value::Choice("Movie".to_owned())))
         );
+    }
+
+    #[test]
+    fn an_answer_that_cannot_be_read_is_kept_as_it_came() {
+        let reply = serde_json::from_str(r#"{"mute": "muteMaybe"}"#).unwrap();
+
+        assert_eq!(capability("mute").raw_in(&reply), "muteMaybe");
     }
 
     #[test]

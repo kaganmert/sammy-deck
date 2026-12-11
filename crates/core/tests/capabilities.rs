@@ -166,20 +166,41 @@ async fn a_choice_is_changed_on_the_monitor() {
 }
 
 #[tokio::test]
-async fn a_choice_typed_in_another_case_is_sent_the_way_the_monitor_words_it() {
+async fn a_choice_typed_in_another_case_is_sent_the_way_the_monitor_was_seen_to_word_it() {
     let (monitor, _dir, store, pairing) = setup(Options::default()).await;
+    let client = store.open(&pairing).unwrap();
+    let game_mode = capability("game-mode");
+    for word in ["Auto", "Off"] {
+        client
+            .change(game_mode, &Change::To(Value::Choice(word.to_owned())))
+            .await
+            .unwrap();
+    }
 
-    store
+    client
+        .change(game_mode, &Change::To(Value::Choice("auto".to_owned())))
+        .await
+        .unwrap();
+
+    assert_eq!(monitor.reported("gameMode"), json!("Auto"));
+}
+
+#[tokio::test]
+async fn a_choice_the_monitor_was_never_seen_to_hold_is_sent_as_typed() {
+    let (_monitor, _dir, store, pairing) = setup(Options::default()).await;
+
+    // SammyDeck ships "Auto" as a candidate, but that spelling is a guess until
+    // the Monitor confirms it, so it does not replace what was typed.
+    let outcome = store
         .open(&pairing)
         .unwrap()
         .change(
             capability("game-mode"),
             &Change::To(Value::Choice("auto".to_owned())),
         )
-        .await
-        .unwrap();
+        .await;
 
-    assert_eq!(monitor.reported("gameMode"), json!("Auto"));
+    assert!(matches!(outcome, Err(Error::Refused { value, .. }) if value == "auto"));
 }
 
 #[tokio::test]
@@ -385,4 +406,139 @@ async fn forgetting_a_pairing_forgets_what_was_learned_about_the_monitor() {
     store.forget(&pairing.id).unwrap();
 
     assert_eq!(store.capabilities(&pairing.id).unwrap(), None);
+}
+
+#[tokio::test]
+async fn a_refusal_carries_what_the_monitor_answered() {
+    let (_monitor, _dir, store, pairing) = setup(Options::default()).await;
+
+    let outcome = store
+        .open(&pairing)
+        .unwrap()
+        .change(
+            capability("picture-size"),
+            &Change::To(Value::Choice("21:9".to_owned())),
+        )
+        .await;
+
+    assert!(matches!(
+        outcome,
+        Err(Error::Refused { code: -32002, message, .. }) if message == "Server error"
+    ));
+}
+
+#[tokio::test]
+async fn changing_a_capability_that_is_unavailable_right_now_says_so_instead_of_blaming_the_value()
+{
+    let (_monitor, _dir, store, pairing) = setup(Options::default()).await;
+
+    let outcome = store
+        .open(&pairing)
+        .unwrap()
+        .change(
+            capability("color-tone"),
+            &Change::To(Value::Choice("Warm".to_owned())),
+        )
+        .await;
+
+    assert!(matches!(outcome, Err(Error::Unavailable { .. })));
+}
+
+#[tokio::test]
+async fn an_answer_that_is_not_understood_is_read_as_it_came() {
+    let (monitor, _dir, store, pairing) = setup(Options::default()).await;
+    monitor.set_reported("mute", json!("muteMaybe"));
+
+    let reading = store
+        .open(&pairing)
+        .unwrap()
+        .read(capability("mute"))
+        .await
+        .unwrap();
+
+    assert_eq!(reading, Reading::Unrecognized("muteMaybe".to_owned()));
+}
+
+#[tokio::test]
+async fn one_answer_that_is_not_understood_does_not_stop_a_probe() {
+    let (monitor, _dir, store, pairing) = setup(Options::default()).await;
+    monitor.set_reported("mute", json!("muteMaybe"));
+
+    let found = store.open(&pairing).unwrap().probe().await.unwrap();
+
+    assert_eq!(found.len(), Capability::all().len());
+}
+
+#[tokio::test]
+async fn a_range_the_monitor_reports_off_the_expected_scale_is_not_stepped() {
+    let (monitor, _dir, store, pairing) = setup(Options::default()).await;
+    // Sharpness is taken to run from 0 to 20. A Monitor on another scale must not
+    // be thrown to the end of this one by a single step.
+    monitor.set_reported("sharpness", json!(25));
+
+    let outcome = store
+        .open(&pairing)
+        .unwrap()
+        .change(capability("sharpness"), &Change::By(1))
+        .await;
+
+    assert_eq!(
+        (
+            matches!(outcome, Err(Error::OffTheScale { value: 25, .. })),
+            monitor.reported("sharpness")
+        ),
+        (true, json!(25))
+    );
+}
+
+#[tokio::test]
+async fn forgetting_discards_the_token_even_if_what_was_learned_cannot_be_read() {
+    let (_monitor, dir, store, pairing) = setup(Options::default()).await;
+    std::fs::write(dir.path().join("learned.json"), "not json").unwrap();
+
+    let _ = store.forget(&pairing.id);
+
+    assert!(matches!(store.open(&pairing), Err(Error::MissingToken)));
+}
+
+#[tokio::test]
+async fn a_probe_that_ends_after_the_pairing_was_forgotten_is_not_remembered() {
+    let (_monitor, _dir, store, pairing) = setup(Options::default()).await;
+    let client = store.open(&pairing).unwrap();
+    store.forget(&pairing.id).unwrap();
+
+    client.probe().await.unwrap();
+
+    assert_eq!(
+        store
+            .capabilities(&pairing.id)
+            .unwrap()
+            .map(|found| found.len()),
+        None
+    );
+}
+
+#[tokio::test]
+async fn a_probe_from_before_sammydeck_knew_a_capability_is_done_again() {
+    let (_monitor, dir, store, pairing) = setup(Options::default()).await;
+    store.open(&pairing).unwrap().probe().await.unwrap();
+    // What an earlier release, which did not know about Volume, would have left.
+    let path = dir.path().join("learned.json");
+    let mut learned: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    for list in ["probed", "asked"] {
+        learned[&pairing.id][list]
+            .as_array_mut()
+            .unwrap()
+            .retain(|key| key != "volume");
+    }
+    std::fs::write(&path, learned.to_string()).unwrap();
+
+    let status = store.open(&pairing).unwrap().status().await.unwrap();
+
+    assert!(
+        status
+            .iter()
+            .any(|(capability, _)| capability.key == "volume")
+    );
 }

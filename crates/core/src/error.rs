@@ -76,12 +76,33 @@ pub enum Error {
     },
 
     /// The Monitor did not accept a value for a Capability it has.
-    #[error("the Monitor did not accept {value} for {capability}")]
+    #[error("the Monitor did not accept {value} for {capability} (it answered: {message})")]
     Refused {
         /// The Capability's name.
         capability: &'static str,
         /// The value that was sent.
         value: String,
+        /// The JSON-RPC error code the Monitor answered with.
+        code: i64,
+        /// The Monitor's own description of the error.
+        message: String,
+    },
+
+    /// The Monitor reports a range at a value outside the scale SammyDeck expects
+    /// for it, so a step from there has nowhere sensible to land. Nothing was sent.
+    #[error(
+        "the Monitor reports {capability} at {value}, outside the {min} to {max} SammyDeck \
+         expects, so it was not moved"
+    )]
+    OffTheScale {
+        /// The Capability's name.
+        capability: &'static str,
+        /// The value the Monitor reported.
+        value: i64,
+        /// The bottom of the expected scale.
+        min: i64,
+        /// The top of the expected scale.
+        max: i64,
     },
 
     /// A value that is not one the Capability can have. Nothing was sent.

@@ -537,10 +537,10 @@ async fn a_signed_number_moves_a_range_by_that_many_steps() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_negative_value_is_set_with_an_equals_sign() {
+async fn a_negative_value_is_set_with_the_to_option() {
     let (sammy, monitor) = paired_with(Options::default()).await;
 
-    sammy.run(&["tint", "=-3"]);
+    sammy.run(&["tint", "--to", "-3"]);
 
     assert_eq!(monitor.reported("tint"), json!(-3));
 }
@@ -596,7 +596,8 @@ async fn a_value_the_monitor_refuses_is_answered_with_the_values_known_to_work()
     assert_eq!(
         (stderr(&output).as_str(), output.status.code()),
         (
-            "Desk: the Monitor did not accept 21:9 for Picture Size. Known values: 16:9, 4:3\n",
+            "Desk: the Monitor did not accept 21:9 for Picture Size (it answered: Server error). \
+             Known values: 16:9, 4:3\n",
             Some(1)
         )
     );
@@ -794,5 +795,39 @@ fn help_keeps_the_capability_commands_apart_from_the_others() {
             capabilities.contains("sammy probe"),
         ),
         (false, true, true)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_to_option_sets_a_value_that_a_bare_number_would_step_by() {
+    let (sammy, monitor) = paired_with(Options::default()).await;
+
+    sammy.run(&["volume", "--to", "+5"]);
+
+    assert_eq!(monitor.reported("volume"), json!(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_value_and_the_to_option_cannot_be_given_together() {
+    let (sammy, _monitor) = paired_with(Options::default()).await;
+
+    let output = sammy.run(&["volume", "20", "--to", "30"]);
+
+    assert_eq!(output.status.code(), Some(2));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn status_shows_an_answer_it_does_not_understand_as_it_came() {
+    let (sammy, monitor) = paired_with(Options::default()).await;
+    monitor.set_reported("mute", json!("muteMaybe"));
+
+    let listing = stdout(&sammy.run(&["status"]));
+
+    assert_eq!(
+        (
+            beside(&listing, "Mute").as_deref(),
+            beside(&listing, "Volume").as_deref()
+        ),
+        (Some("muteMaybe"), Some("15"))
     );
 }
