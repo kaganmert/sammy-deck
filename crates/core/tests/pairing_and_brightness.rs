@@ -4,9 +4,9 @@ use std::net::TcpListener;
 use std::time::Duration;
 
 use sammy_deck_core::{
-    Address, Brightness, Error, MonitorClient, PairedMonitor, PairingStore, SecretsFile,
+    Address, Brightness, Discovery, Error, MonitorClient, PairedMonitor, PairingStore, SecretsFile,
 };
-use sammy_deck_fake_monitor::{FakeMonitor, Options};
+use sammy_deck_fake_monitor::{FakeMonitor, Options, unused_mdns_port};
 use tempfile::TempDir;
 
 const WAIT: Duration = Duration::from_secs(5);
@@ -19,11 +19,14 @@ fn address_of(monitor: &FakeMonitor) -> Address {
     }
 }
 
+/// A store that looks for Monitors that have moved on a port nothing announces
+/// on, which keeps these tests off the developer's real network.
 fn store_in(dir: &TempDir) -> PairingStore {
     PairingStore::new(
         dir.path(),
         Box::new(SecretsFile::new(dir.path().join("secrets.json"))),
     )
+    .with_discovery(Discovery::new().mdns_port(unused_mdns_port()))
 }
 
 async fn paired(monitor: &FakeMonitor, store: &PairingStore) -> PairedMonitor {

@@ -2,7 +2,9 @@
 //!
 //! It serves the two things SammyDeck talks to on a real Monitor: device info
 //! over HTTP, and IP Control (JSON-RPC over HTTPS with a certificate no authority
-//! vouches for). Tests run against it, and so can anyone without the hardware.
+//! vouches for). It can also announce itself over mDNS, so that it is found the
+//! way a real Monitor is. Tests run against it, and so can anyone without the
+//! hardware.
 //!
 //! Its answers copy what a ViewFinity S9 (LS27C902) was observed to send,
 //! including the odd ones:
@@ -26,19 +28,22 @@
 //! What a real Monitor answers when the pairing prompt is declined has not been
 //! observed. The fake answers with a server error.
 
+use std::collections::BTreeSet;
+use std::fmt;
 use std::io;
-use std::net::Ipv4Addr;
+use std::net::{IpAddr, Ipv4Addr, UdpSocket};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use axum::Router;
 use axum::extract::State;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
+use mdns_sd::{IfKind, ServiceDaemon, ServiceInfo};
 use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
 use serde_json::{Map, Value, json};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpListener;
-use tokio::task::JoinHandle;
+use tokio::task::{JoinHandle, JoinSet};
 use tokio_rustls::TlsAcceptor;
 
 const MAX_BRIGHTNESS: i64 = 50;
@@ -47,6 +52,26 @@ const PARSE_ERROR: (i64, &str) = (-32700, "Parse error");
 const METHOD_NOT_FOUND: (i64, &str) = (-32601, "Method not found");
 const SERVER_ERROR: (i64, &str) = (-32002, "Server error");
 const BAD_REQUEST: &[u8] = b"HTTP/1.1 400 Bad Request\r\nContent-Type: text/xml; charset=\"utf-8\"\r\nContent-Length: 0\r\n\r\n";
+
+/// An mDNS port for one test to announce and search on, so that it sees neither
+/// the fake monitors of other tests nor the real monitors on the network. No two
+/// calls in a process return the same port.
+pub fn unused_mdns_port() -> u16 {
+    static HANDED_OUT: Mutex<BTreeSet<u16>> = Mutex::new(BTreeSet::new());
+    let mut handed_out = HANDED_OUT.lock().unwrap_or_else(PoisonError::into_inner);
+    loop {
+        // The system picks a port nothing is bound to. It may pick the same one
+        // again once the socket is closed, hence the list.
+        let port = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))
+            .and_then(|socket| socket.local_addr())
+            .map(|address| address.port());
+        if let Ok(port) = port
+            && handed_out.insert(port)
+        {
+            return port;
+        }
+    }
+}
 
 /// How a [`FakeMonitor`] starts out.
 #[derive(Clone, Debug)]
@@ -65,6 +90,14 @@ pub struct Options {
     pub ip_control_port: u16,
     /// Port for device info; 0 picks a free one.
     pub device_info_port: u16,
+    /// The mDNS port to announce the monitor on, if it is to be found on the
+    /// network at all. A real monitor uses 5353. A test picks a port of its own,
+    /// which keeps what it announces apart from everything else on the network.
+    pub mdns_port: Option<u16>,
+    /// The certificate to present. `None` generates one for this monitor alone.
+    /// Take another monitor's with [`FakeMonitor::certificate`] to model
+    /// monitors that all ship with the same one.
+    pub certificate: Option<Certificate>,
 }
 
 impl Default for Options {
@@ -77,6 +110,8 @@ impl Default for Options {
             approves_pairing: true,
             ip_control_port: 0,
             device_info_port: 0,
+            mdns_port: None,
+            certificate: None,
         }
     }
 }
@@ -94,22 +129,32 @@ struct Inner {
 type Shared = Arc<Mutex<Inner>>;
 
 /// A running fake monitor. It stops when dropped.
-#[derive(Debug)]
 pub struct FakeMonitor {
     inner: Shared,
-    ip_control_port: u16,
-    device_info_port: u16,
-    servers: [JoinHandle<()>; 2],
+    /// Kept for the monitor's whole life: a monitor that moves to another
+    /// address presents the certificate it always did.
+    certificate: Certificate,
+    listening: Listening,
+}
+
+impl fmt::Debug for FakeMonitor {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FakeMonitor")
+            .field("ip_control_port", &self.listening.ip_control_port)
+            .field("device_info_port", &self.listening.device_info_port)
+            .finish_non_exhaustive()
+    }
 }
 
 impl FakeMonitor {
     /// Starts a fake monitor on the loopback interface.
     pub async fn start(options: Options) -> io::Result<Self> {
-        let ip_control = TcpListener::bind((Ipv4Addr::LOCALHOST, options.ip_control_port)).await?;
-        let device_info =
-            TcpListener::bind((Ipv4Addr::LOCALHOST, options.device_info_port)).await?;
-        let ip_control_port = ip_control.local_addr()?.port();
-        let device_info_port = device_info.local_addr()?.port();
+        let certificate = match options.certificate.clone() {
+            Some(certificate) => certificate,
+            None => Certificate::generate()?,
+        };
+        let (ip_control_port, device_info_port) =
+            (options.ip_control_port, options.device_info_port);
         let inner = Arc::new(Mutex::new(Inner {
             brightness: i64::from(options.brightness),
             options,
@@ -117,23 +162,28 @@ impl FakeMonitor {
             pairings_granted: 0,
             ip_control_requests: 0,
         }));
-
-        let ip_control_server =
-            tokio::spawn(serve_ip_control(ip_control, tls_acceptor()?, inner.clone()));
-        let device_info_app = Router::new()
-            .route("/api/v2/", get(device_info_request))
-            .with_state(inner.clone());
-        let device_info_server = tokio::spawn(async move {
-            // Runs until the task is aborted; there is nobody to report an error to.
-            let _ = axum::serve(device_info, device_info_app).await;
-        });
-
+        let listening =
+            Listening::start(&inner, &certificate, ip_control_port, device_info_port).await?;
         Ok(Self {
             inner,
-            ip_control_port,
-            device_info_port,
-            servers: [ip_control_server, device_info_server],
+            certificate,
+            listening,
         })
+    }
+
+    /// Moves the monitor to other ports, as a real one moves to another IP address
+    /// when the network hands it a new one. It stays the same monitor: same id,
+    /// same certificate, same pairing. Nothing answers at the old ports afterwards.
+    pub async fn move_to_another_address(&mut self) -> io::Result<()> {
+        // Started before the old one stops, so the ports are sure to differ.
+        let moved = Listening::start(&self.inner, &self.certificate, 0, 0).await?;
+        std::mem::replace(&mut self.listening, moved).stop().await;
+        Ok(())
+    }
+
+    /// The certificate the monitor presents, for giving to another fake monitor.
+    pub fn certificate(&self) -> Certificate {
+        self.certificate.clone()
     }
 
     /// The host to reach the fake monitor at.
@@ -143,12 +193,12 @@ impl FakeMonitor {
 
     /// The port IP Control is served on.
     pub fn ip_control_port(&self) -> u16 {
-        self.ip_control_port
+        self.listening.ip_control_port
     }
 
     /// The port device info is served on.
     pub fn device_info_port(&self) -> u16 {
-        self.device_info_port
+        self.listening.device_info_port
     }
 
     /// The monitor's current Brightness.
@@ -166,6 +216,11 @@ impl FakeMonitor {
         self.lock().token = None;
     }
 
+    /// Whether the monitor has granted a pairing that it still honours.
+    pub fn is_paired(&self) -> bool {
+        self.lock().token.is_some()
+    }
+
     /// How many IP Control requests have reached the monitor, whatever their outcome.
     /// A connection refused during the TLS handshake never becomes a request.
     pub fn ip_control_requests(&self) -> usize {
@@ -177,7 +232,68 @@ impl FakeMonitor {
     }
 }
 
-impl Drop for FakeMonitor {
+/// The monitor's presence at one address: its two servers and its announcement.
+struct Listening {
+    ip_control_port: u16,
+    device_info_port: u16,
+    servers: [JoinHandle<()>; 2],
+    announcement: Option<Announcement>,
+}
+
+impl Listening {
+    /// Starts serving on the given ports; 0 picks a free one.
+    async fn start(
+        inner: &Shared,
+        certificate: &Certificate,
+        ip_control_port: u16,
+        device_info_port: u16,
+    ) -> io::Result<Self> {
+        let ip_control = TcpListener::bind((Ipv4Addr::LOCALHOST, ip_control_port)).await?;
+        let device_info = TcpListener::bind((Ipv4Addr::LOCALHOST, device_info_port)).await?;
+        let ip_control_port = ip_control.local_addr()?.port();
+        let device_info_port = device_info.local_addr()?.port();
+        let options = lock(inner).options.clone();
+        let announcement = options
+            .mdns_port
+            .map(|mdns_port| announce(&options, mdns_port, ip_control_port, device_info_port))
+            .transpose()?;
+
+        let ip_control_server = tokio::spawn(serve_ip_control(
+            ip_control,
+            certificate.0.clone(),
+            inner.clone(),
+        ));
+        let device_info_app = Router::new()
+            .route("/api/v2/", get(device_info_request))
+            .with_state(inner.clone());
+        let device_info_server = tokio::spawn(async move {
+            // Runs until the task is aborted; there is nobody to report an error to.
+            let _ = axum::serve(device_info, device_info_app).await;
+        });
+
+        Ok(Self {
+            ip_control_port,
+            device_info_port,
+            servers: [ip_control_server, device_info_server],
+            announcement,
+        })
+    }
+
+    /// Stops serving and waits until the ports are free and the announcement is
+    /// withdrawn.
+    async fn stop(mut self) {
+        for server in &mut self.servers {
+            server.abort();
+            // An aborted task ends with an error by design.
+            let _ = server.await;
+        }
+        if let Some(announcement) = self.announcement.take() {
+            announcement.withdraw().await;
+        }
+    }
+}
+
+impl Drop for Listening {
     fn drop(&mut self) {
         for server in &self.servers {
             server.abort();
@@ -189,7 +305,85 @@ fn lock(inner: &Shared) -> MutexGuard<'_, Inner> {
     inner.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// A freshly generated self-signed certificate, so every fake monitor has its own.
+/// Announces the monitor the way a real one does: as a `_samsungmsf._tcp` service
+/// named after its id, on the port of its device-info endpoint.
+///
+/// Two things differ from a real monitor. The announcement only goes out on the
+/// loopback interface, where the fake listens. And it carries an `ipControlPort`
+/// entry, because a fake serves IP Control on whatever port is free while a real
+/// monitor always uses 1516 and has no reason to say so.
+fn announce(
+    options: &Options,
+    mdns_port: u16,
+    ip_control_port: u16,
+    device_info_port: u16,
+) -> io::Result<Announcement> {
+    let entries = [
+        ("id", options.id.clone()),
+        ("remote", "1.0".to_owned()),
+        ("ve", "2.0.25".to_owned()),
+        ("md", "Samsung Smart TV".to_owned()),
+        ("fn", escaped(&options.name)),
+        ("se", format!("http://127.0.0.1:{device_info_port}/api/v2/")),
+        ("ipControlPort", ip_control_port.to_string()),
+    ];
+    let mut service = ServiceInfo::new(
+        "_samsungmsf._tcp.local.",
+        &options.id,
+        &format!("fake-monitor-{device_info_port}.local."),
+        IpAddr::V4(Ipv4Addr::LOCALHOST),
+        device_info_port,
+        &entries[..],
+    )
+    .map_err(io::Error::other)?;
+    service.set_interfaces(vec![IfKind::LoopbackV4]);
+    let daemon = ServiceDaemon::new_with_port(mdns_port).map_err(io::Error::other)?;
+    daemon.register(service).map_err(io::Error::other)?;
+    Ok(Announcement(daemon))
+}
+
+/// A running mDNS announcement, withdrawn when dropped.
+struct Announcement(ServiceDaemon);
+
+impl Announcement {
+    /// Stops announcing and waits until that has taken effect.
+    async fn withdraw(self) {
+        if let Ok(stopped) = self.0.shutdown() {
+            let _ = stopped.recv_async().await;
+        }
+    }
+}
+
+impl Drop for Announcement {
+    fn drop(&mut self) {
+        // Nothing useful can be done if it refuses to stop.
+        let _ = self.0.shutdown();
+    }
+}
+
+/// The name as a real monitor sends it: HTML-escaped.
+fn escaped(name: &str) -> String {
+    name.replace('&', "&amp;").replace('"', "&quot;")
+}
+
+/// The certificate a fake monitor presents on IP Control, with its key.
+#[derive(Clone)]
+pub struct Certificate(TlsAcceptor);
+
+impl fmt::Debug for Certificate {
+    // The key is not for printing.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Certificate(..)")
+    }
+}
+
+impl Certificate {
+    /// A freshly generated self-signed certificate.
+    pub fn generate() -> io::Result<Self> {
+        tls_acceptor().map(Self)
+    }
+}
+
 fn tls_acceptor() -> io::Result<TlsAcceptor> {
     let certified = rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_owned()])
         .map_err(io::Error::other)?;
@@ -214,7 +408,7 @@ fn tls_acceptor() -> io::Result<TlsAcceptor> {
 async fn device_info_request(State(inner): State<Shared>) -> Response {
     let inner = lock(&inner);
     let options = &inner.options;
-    let name = options.name.replace('&', "&amp;").replace('"', "&quot;");
+    let name = escaped(&options.name);
     axum::Json(json!({
         "device": {
             "OS": "Tizen",
@@ -235,13 +429,17 @@ async fn device_info_request(State(inner): State<Shared>) -> Response {
 }
 
 async fn serve_ip_control(listener: TcpListener, acceptor: TlsAcceptor, inner: Shared) {
+    // Open connections end when the server does, as they do when a real monitor
+    // leaves an address.
+    let mut connections = JoinSet::new();
     loop {
         let Ok((connection, _)) = listener.accept().await else {
             continue;
         };
+        while connections.try_join_next().is_some() {}
         let acceptor = acceptor.clone();
         let inner = inner.clone();
-        tokio::spawn(async move {
+        connections.spawn(async move {
             if let Ok(mut connection) = acceptor.accept(connection).await {
                 serve_connection(&mut connection, &inner).await;
                 let _ = connection.shutdown().await;
