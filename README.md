@@ -1,15 +1,53 @@
 # sammy-deck
 
-A desktop app for macOS and Windows, built with [Tauri 2](https://tauri.app), React and TypeScript. All application logic is Rust running inside the app; there is no server.
+Control Samsung smart monitors from your Mac or Windows PC, over your local network. No Samsung account, no cloud, no telemetry.
+
+Samsung's smart monitors (ViewFinity S9, the M series) run Tizen and do not implement DDC/CI, the standard that lets a computer change a monitor's brightness. So the brightness keys do nothing, and the usual tools cannot help. These monitors do answer on the local network, and SammyDeck uses that.
+
+SammyDeck is not affiliated with Samsung.
+
+## Status
+
+Early. What works today is the `sammy` command, with pairing and Brightness, tested against one model: a ViewFinity S9 (LS27C902). The desktop app is still the empty Tauri shell. `.scratch/local-monitor-control/spec.md` describes where this is going.
+
+## The `sammy` command
+
+On the monitor, turn on **IP Remote** first: Settings > All Settings > Connection > Network > Expert Settings > IP Remote. On some firmware it is under Settings > General > Network > Expert Settings.
+
+```sh
+cargo build -p sammy-deck-cli        # builds target/debug/sammy
+
+sammy pair 192.168.1.50              # then approve the prompt on the monitor with its remote
+sammy brightness                     # show Brightness
+sammy brightness 20                  # set it
+sammy brightness +5                  # step it up; -5 steps down
+sammy brightness 30 --monitor desk   # only the monitor whose name contains "desk"
+sammy list                           # paired monitors
+sammy forget desk                    # forget a pairing
+```
+
+Brightness is on the monitor's own scale of 0 to 50, the number its on-screen menu shows. With several paired monitors a command applies to all of them unless `--monitor` narrows it. Add `--json` for machine-readable output.
+
+## Security
+
+SammyDeck assumes the network your monitor is on is one you trust.
+
+- A monitor hands out an access token when someone approves the pairing prompt on its screen. SammyDeck keeps that token in the operating system's credential store (Keychain on macOS, Credential Manager on Windows).
+- The monitor serves its control protocol over TLS with a certificate no public authority vouches for. SammyDeck remembers the certificate it saw while pairing and afterwards sends the token only to a peer presenting the same one. It is not yet known whether every monitor ships with the same certificate; if they do, this proves that the peer is a Samsung monitor, not that it is yours.
+- Anyone on the same network who can approve a prompt on the monitor's screen can pair with it. That is Samsung's design, and SammyDeck does not make it stronger.
 
 ## Layout
 
 ```
-src/               React + TypeScript frontend (Vite)
-src/bindings.ts    Generated typed client for the Rust commands. Do not edit.
-src-tauri/         Tauri shell: window, plugins, and the commands exposed to the frontend
-crates/core/       Application logic, independent of Tauri
-Cargo.toml         Cargo workspace (src-tauri + crates/*)
+src/                  React + TypeScript frontend (Vite)
+src/bindings.ts       Generated typed client for the Rust commands. Do not edit.
+src-tauri/            Tauri shell: window, plugins, and the commands exposed to the frontend
+crates/core/          Everything that talks to a monitor, independent of Tauri
+crates/cli/           The sammy command
+crates/fake-monitor/  A stand-in monitor for tests and for development without the hardware
+Cargo.toml            Cargo workspace (src-tauri + crates/*)
+GLOSSARY.md           The project's vocabulary
+docs/adr/             Decisions and why they were made
 ```
 
 `src-tauri` is a thin bridge: a command takes its arguments, calls into `crates/core`, and returns the result. Keep logic in `crates/core` so it can be tested without the app.
@@ -31,6 +69,23 @@ Cargo.toml         Cargo workspace (src-tauri + crates/*)
 | `pnpm bindings` | Regenerate `src/bindings.ts` only |
 | `pnpm typecheck` | Type-check the frontend |
 
+## Developing without a monitor
+
+The tests run against a fake monitor that answers the way a real ViewFinity S9 was observed to, quirks included. You can run it on its own and point `sammy` at it:
+
+```sh
+cargo run -p sammy-deck-fake-monitor     # listens on 127.0.0.1, approves every pairing
+
+# in another terminal
+export SAMMY_DECK_CONFIG_DIR=/tmp/sammy-dev SAMMY_DECK_SECRETS=file
+cargo run -p sammy-deck-cli -- pair 127.0.0.1
+cargo run -p sammy-deck-cli -- brightness 40
+```
+
+`SAMMY_DECK_CONFIG_DIR` keeps this away from your real pairings. `SAMMY_DECK_SECRETS=file` stores access tokens in a plain file in that directory instead of the credential store, which would otherwise ask for permission again after every rebuild of an unsigned binary. Do not use it for a real monitor's token.
+
+If your monitor behaves differently from the fake one, that is worth an issue: the fake is only as good as the one monitor it was modelled on.
+
 ## Adding a command
 
 1. Put the logic in `crates/core`, with tests.
@@ -39,4 +94,4 @@ Cargo.toml         Cargo workspace (src-tauri + crates/*)
 
 ## Builds
 
-Windows installers cannot be built on macOS. CI (`.github/workflows/ci.yml`) builds a universal macOS bundle and a Windows x64 installer on every push and attaches them to the workflow run. They are unsigned.
+Windows installers cannot be built on macOS. CI (`.github/workflows/ci.yml`) builds a universal macOS bundle and a Windows x64 installer on every push and attaches them to the workflow run. They are unsigned. CI also runs the tests of everything that talks to a monitor on Windows.

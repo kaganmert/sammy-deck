@@ -36,6 +36,17 @@ jobs:
         run: git diff --exit-code -- src/bindings.ts
       - run: pnpm typecheck
 
+  # Everything that talks to a Monitor has to behave the same on Windows. The Tauri
+  # shell is left out here: the build job below compiles it for Windows.
+  test-windows:
+    name: Test (Windows)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test -p sammy-deck-core -p sammy-deck-cli -p sammy-deck-fake-monitor
+
   build:
     name: Build (${{ matrix.name }})
     needs: check
