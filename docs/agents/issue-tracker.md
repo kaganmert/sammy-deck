@@ -24,9 +24,9 @@ This replaces the per-feature `<NN>-<slug>.md` numbering that skills such as `/t
 
 ## Branches and pull requests
 
-- One branch per issue, named `feature/SYK-NN` (for example `feature/SYK-01`), cut from `master`. Use the `feature/` prefix for every issue, whatever its type.
+- One branch per issue, named `feature/SYK-NN` (for example `feature/SYK-01`), cut from `main`. Use the `feature/` prefix for every issue, whatever its type.
 - The pull request title is `SYK-NN: <task title>`, using the title from the issue file (for example `SYK-01: Add deck list screen`).
-- Don't implement an issue on `master` or on another issue's branch. If you are asked to implement `SYK-NN` and are not on `feature/SYK-NN`, create or switch to it first.
+- Don't implement an issue on `main` or on another issue's branch. If you are asked to implement `SYK-NN` and are not on `feature/SYK-NN`, create or switch to it first.
 
 ## When a skill says "publish to the issue tracker"
 
