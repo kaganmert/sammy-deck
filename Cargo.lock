@@ -3590,7 +3590,7 @@ dependencies = [
 
 [[package]]
 name = "sammy-deck"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "auto-launch",
  "sammy-deck-core",
@@ -3607,7 +3607,7 @@ dependencies = [
 
 [[package]]
 name = "sammy-deck-cli"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -3621,7 +3621,7 @@ dependencies = [
 
 [[package]]
 name = "sammy-deck-core"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "directories",
  "futures-util",
@@ -3640,7 +3640,7 @@ dependencies = [
 
 [[package]]
 name = "sammy-deck-fake-monitor"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "axum",
  "mdns-sd",

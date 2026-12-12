@@ -76,7 +76,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: pnpm install --frozen-lockfile
       # No tagName/releaseId: this only builds and attaches the installers to the
-      # workflow run. The bundles are unsigned until signing secrets are added.
+      # workflow run. No certificate signs them until signing secrets are added;
+      # the macOS app is signed ad hoc.
       - uses: tauri-apps/tauri-action@v1
         with:
           args: ${{ matrix.args }}

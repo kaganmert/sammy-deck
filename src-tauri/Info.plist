@@ -5,5 +5,8 @@
   <!-- In the menu bar only: no Dock icon, from the first moment of launch. -->
   <key>LSUIElement</key>
   <true/>
+  <!-- What macOS shows when it asks whether the app may reach the local network. -->
+  <key>NSLocalNetworkUsageDescription</key>
+  <string>SammyDeck finds and controls Samsung smart monitors on your local network.</string>
 </dict>
 </plist>
