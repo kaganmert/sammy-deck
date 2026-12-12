@@ -491,8 +491,9 @@ async fn probe(store: &PairingStore, query: Option<&str>, as_json: bool) -> Resu
 
 /// Prints an anonymous report of what each Monitor answers.
 ///
-/// Unlike everything else `sammy` prints, a report does not say which Monitor
-/// it is about: neither as text nor as JSON does it carry a name or an id.
+/// Unlike everything else `sammy` prints, nothing here says which Monitor it is
+/// about: not the report, as text or as JSON, and not what is said about a
+/// Monitor that could not be reported. Both streams are fit to paste.
 async fn report(
     store: &PairingStore,
     query: Option<&str>,
@@ -500,45 +501,57 @@ async fn report(
     as_json: bool,
 ) -> Result<ExitCode> {
     let monitors = selected(store.monitors()?, query)?;
-    let outcomes = on_each(store, &monitors, async |_, client| {
-        let report = if explore {
-            client.explore().await
-        } else {
-            client.report().await
-        };
-        report.map_err(Into::into)
-    })
-    .await;
     let mut reports = Vec::new();
-    let mut failed = false;
-    for (monitor, outcome) in monitors.iter().zip(outcomes) {
-        match outcome {
+    let mut left_out = false;
+    for monitor in &monitors {
+        let report = match store.open(monitor) {
+            Ok(client) if explore => client.explore().await,
+            Ok(client) => client.report().await,
+            Err(error) => Err(error),
+        };
+        match report {
             Ok(report) => reports.push(report),
             Err(error) => {
-                failed = true;
-                eprintln!("{}: {error:#}", monitor.name);
+                left_out = true;
+                eprintln!("{}", why_left_out(&error));
             }
         }
+    }
+    if left_out {
+        eprintln!("sammy status says which Monitor, and more about why.");
     }
     if as_json {
         let reports: Vec<Value> = reports.iter().map(ProbeReport::to_json).collect();
         println!("{}", Value::Array(reports));
-    } else {
+    } else if !reports.is_empty() {
         let reports: Vec<String> = reports.iter().map(ProbeReport::to_string).collect();
         println!("{}", reports.join("\n\n"));
     }
     if !reports.is_empty() {
         eprintln!(
-            "\nNothing was sent anywhere. The report holds the model code and what kind of \
-             answer the Monitor gave to each method, not the answers themselves. Read it, and \
-             if you want to share it, paste it into a new issue:\n{REPORT_ISSUE}"
+            "\nNothing was sent anywhere. The report holds the model code and the shape of what \
+             the Monitor answered to each method, not the answers themselves. Read it, and if \
+             you want to share it, paste it into a new issue:\n{REPORT_ISSUE}"
         );
     }
-    Ok(if failed {
+    Ok(if left_out {
         ExitCode::FAILURE
     } else {
         ExitCode::SUCCESS
     })
+}
+
+/// Why a Monitor is not in the report, without anything of the Monitor's in
+/// it. An error's own text names the address, and may quote what the Monitor
+/// answered.
+fn why_left_out(error: &Error) -> &'static str {
+    match error {
+        Error::Unreachable { .. } => "A Monitor did not answer and is left out.",
+        Error::PairingRejected | Error::MissingToken | Error::CertificateMismatch => {
+            "A Monitor no longer accepts this computer's Pairing and is left out."
+        }
+        _ => "A Monitor could not be asked and is left out.",
+    }
 }
 
 impl Probed {

@@ -4,8 +4,8 @@
 use std::time::Duration;
 
 use sammy_deck_core::{
-    Address, Answer, Capability, Discovery, PairedMonitor, PairingStore, ProbeReport, SecretsFile,
-    Shape,
+    Address, Answer, Capability, Discovery, Error, PairedMonitor, PairingStore, ProbeReport,
+    SecretsFile, Shape,
 };
 use sammy_deck_fake_monitor::{FakeMonitor, Options, unused_mdns_port};
 use serde_json::json;
@@ -132,8 +132,9 @@ async fn exploring_finds_the_methods_that_exist_and_are_not_capabilities() {
 
     let report = store.open(&pairing).unwrap().explore().await.unwrap();
 
-    // The six a ViewFinity S9 has beyond its Capabilities, and nothing that it
-    // answers "Method not found" to.
+    // Of the methods a ViewFinity S9 has beyond its Capabilities, the three that
+    // name something it has. Not the three that name something it does (remote
+    // keys, volume and channel up and down), and nothing it does not have.
     let mut found: Vec<&str> = report
         .explored
         .iter()
@@ -145,11 +146,8 @@ async fn exploring_finds_the_methods_that_exist_and_are_not_capabilities() {
         found,
         [
             "artModeControl",
-            "channelUpDnControl",
             "colorBoosterControl",
-            "directChannelControl",
-            "remoteKeyControl",
-            "volumeUpDnControl"
+            "directChannelControl"
         ]
     );
 }
@@ -196,7 +194,66 @@ async fn exploring_changes_nothing_on_the_monitor() {
 
     store.open(&pairing).unwrap().explore().await.unwrap();
 
-    assert_eq!(monitor.everything_reported(), before);
+    assert_eq!(
+        (
+            monitor.everything_reported(),
+            monitor.fields_beyond_the_token()
+        ),
+        (before, Vec::new())
+    );
+}
+
+#[tokio::test]
+async fn an_answer_that_is_not_a_result_is_reported_as_unreadable_and_nothing_else_is_lost() {
+    let (_monitor, _dir, store, pairing) = setup(Options {
+        also_answers: vec![("kvmSwitchControl".to_owned(), json!("PC-2"))],
+        ..Options::default()
+    })
+    .await;
+
+    let report = store.open(&pairing).unwrap().explore().await.unwrap();
+
+    let found = report
+        .explored
+        .iter()
+        .flat_map(|explored| &explored.found)
+        .find(|found| found.method == "kvmSwitchControl")
+        .map(|found| &found.answer);
+    assert_eq!(
+        (found, report.known.len()),
+        (Some(&Answer::Unreadable), Capability::all().len())
+    );
+}
+
+#[tokio::test]
+async fn a_method_that_answers_as_if_the_token_were_unknown_does_not_end_the_report() {
+    // -32700 is what a Monitor answers to a token it does not know. A method may
+    // answer the same for want of a parameter.
+    let (_monitor, _dir, store, pairing) = setup(Options {
+        also_fails: vec![("pipControl".to_owned(), -32700)],
+        ..Options::default()
+    })
+    .await;
+
+    let report = store.open(&pairing).unwrap().explore().await.unwrap();
+
+    let found = report
+        .explored
+        .iter()
+        .flat_map(|explored| &explored.found)
+        .find(|found| found.method == "pipControl")
+        .map(|found| &found.answer);
+    assert_eq!(found, Some(&Answer::Rejected));
+}
+
+#[tokio::test]
+async fn a_pairing_the_monitor_no_longer_accepts_ends_the_report() {
+    let (monitor, _dir, store, pairing) = setup(Options::default()).await;
+    monitor.revoke_pairing();
+
+    let outcome = store.open(&pairing).unwrap().explore().await;
+
+    assert!(matches!(outcome, Err(Error::PairingRejected)));
 }
 
 #[tokio::test]
@@ -221,6 +278,18 @@ async fn nothing_the_monitor_answered_with_is_in_the_report() {
 
     let report = store.open(&pairing).unwrap().explore().await.unwrap();
 
+    // The values are only worth looking for if the method that answers with
+    // them was reached.
+    let reached = report
+        .explored
+        .iter()
+        .flat_map(|explored| &explored.found)
+        .find(|found| found.method == "networkStatusControl")
+        .map(|found| found.answer.to_string());
+    assert_eq!(
+        reached.as_deref(),
+        Some(r#"{"ip": string, "macAddress": string, "serialNumber": string, "ssid": string}"#)
+    );
     let written = format!("{report}\n{}", report.to_json());
     let identifying = [
         "6f1c2a9e-identifying",

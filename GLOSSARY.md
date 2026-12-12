@@ -40,6 +40,10 @@ _Avoid_: Type, slider, toggle, dropdown, enum
 Asking a Monitor, without changing anything on it, which Capabilities it has.
 _Avoid_: Scan, detect, trial
 
+**Probe report**:
+What a Monitor answered when probed, written so that it can be posted in public: the model code and the shape of each answer, with no value the Monitor answered with. It lists IP Control methods, not Capabilities, because it is for finding Capabilities SammyDeck does not know yet.
+_Avoid_: Diagnostics, dump, telemetry
+
 **Unavailable**:
 Said of a Capability a Monitor has but will not report or change right now, for instance because of the picture mode it is in. Not the same as a Capability the Monitor does not have.
 _Avoid_: Unsupported, disabled, missing

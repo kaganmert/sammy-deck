@@ -840,15 +840,19 @@ async fn paired_with_an_identifiable_monitor() -> (Sammy, FakeMonitor, Vec<Strin
     let monitor = FakeMonitor::start(Options {
         id: "uuid:6f1c2a9e-identifying".to_owned(),
         name: "Robin's study".to_owned(),
-        also_answers: vec![(
-            "networkStatusControl".to_owned(),
-            json!({
-                "macAddress": "A4:5E:60:C1:22:9B",
-                "ssid": "RobinsHomeWifi",
-                "ip": "10.11.12.13",
-                "serialNumber": "0ABC3HDX900123",
-            }),
-        )],
+        also_answers: vec![
+            (
+                "networkStatusControl".to_owned(),
+                json!({
+                    "macAddress": "A4:5E:60:C1:22:9B",
+                    "ssid": "RobinsHomeWifi",
+                    "ip": "10.11.12.13",
+                    "serialNumber": "0ABC3HDX900123",
+                }),
+            ),
+            // Not even a result object: SammyDeck cannot read this one at all.
+            ("kvmSwitchControl".to_owned(), json!("KVM-0451-upstairs")),
+        ],
         ..Options::default()
     })
     .await
@@ -872,6 +876,7 @@ async fn paired_with_an_identifiable_monitor() -> (Sammy, FakeMonitor, Vec<Strin
         "RobinsHomeWifi",
         "10.11.12.13",
         "0ABC3HDX900123",
+        "KVM-0451-upstairs",
         monitor.host(),
         &token,
     ]
@@ -924,9 +929,22 @@ async fn a_probe_report_has_nothing_in_it_that_identifies_the_monitor() {
 
     let output = sammy.run(&["probe", "--explore"]);
 
+    // The values are only worth looking for if the methods that answer with
+    // them were reached, which the first two lines show.
+    let report = stdout(&output);
     assert_eq!(
-        (output.status.code(), leaked(&output, &identifying)),
-        (Some(0), Vec::new())
+        (
+            beside(&report, "networkStatusControl").as_deref(),
+            beside(&report, "kvmSwitchControl").as_deref(),
+            output.status.code(),
+            leaked(&output, &identifying)
+        ),
+        (
+            Some(r#"{"ip": string, "macAddress": string, "serialNumber": string, "ssid": string}"#),
+            Some("unreadable"),
+            Some(0),
+            Vec::new()
+        )
     );
 }
 
@@ -936,9 +954,26 @@ async fn a_probe_report_as_json_has_nothing_in_it_that_identifies_the_monitor() 
 
     let output = sammy.run(&["probe", "--explore", "--json"]);
 
+    let reports: Value = serde_json::from_str(&stdout(&output)).unwrap();
+    let found = |method: &str| {
+        reports[0]["explored"]["found"]
+            .as_array()
+            .and_then(|found| found.iter().find(|found| found["method"] == method))
+            .cloned()
+    };
     assert_eq!(
-        (output.status.code(), leaked(&output, &identifying)),
-        (Some(0), Vec::new())
+        (
+            found("networkStatusControl").map(|found| found["answer"]["macAddress"].clone()),
+            found("kvmSwitchControl").map(|found| found["unreadable"].clone()),
+            output.status.code(),
+            leaked(&output, &identifying)
+        ),
+        (
+            Some(json!("string")),
+            Some(json!(true)),
+            Some(0),
+            Vec::new()
+        )
     );
 }
 
@@ -977,13 +1012,16 @@ async fn exploring_lists_the_methods_that_exist_and_are_not_capabilities() {
     assert_eq!(
         (
             beside(explored, "eyeSaverModeControl").as_deref(),
-            beside(explored, "remoteKeyControl").as_deref(),
+            beside(explored, "artModeControl").as_deref(),
             beside(explored, "gammaControl"),
             beside(explored, "backlightControl"),
+            // The monitor has it, but its name says it does something.
+            beside(explored, "remoteKeyControl"),
         ),
         (
             Some(r#"{"eyeSaverMode": string}"#),
-            Some("error -32602"),
+            Some("error -32002"),
+            None,
             None,
             None,
         )
@@ -996,7 +1034,13 @@ async fn a_probe_report_does_not_explore_unless_asked() {
 
     let report = stdout(&sammy.run(&["probe", "--report"]));
 
-    assert!(!report.contains("Explored"));
+    assert_eq!(
+        (
+            report.contains("Known methods:"),
+            report.contains("Explored")
+        ),
+        (true, false)
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1025,9 +1069,73 @@ async fn exploring_changes_nothing_on_the_monitor() {
     let (sammy, monitor) = paired_with(Options::default()).await;
     let before = monitor.everything_reported();
 
-    sammy.run(&["probe", "--explore"]);
+    let output = sammy.run(&["probe", "--explore"]);
 
-    assert_eq!(monitor.everything_reported(), before);
+    assert_eq!(
+        (
+            output.status.code(),
+            monitor.everything_reported(),
+            monitor.fields_beyond_the_token()
+        ),
+        (Some(0), before, Vec::new())
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_monitor_that_cannot_be_reported_is_not_named_either() {
+    let sammy = Sammy::new();
+    let start = async |name: &str, id: &str| {
+        let monitor = FakeMonitor::start(Options {
+            name: name.to_owned(),
+            id: id.to_owned(),
+            ..Options::default()
+        })
+        .await
+        .unwrap();
+        sammy.pair(&monitor);
+        monitor
+    };
+    let answering = start("Kitchen", "uuid:kitchen-1").await;
+    let silent = start("Robin's study", "uuid:study-2").await;
+    let host = silent.host().to_owned();
+    drop(silent);
+
+    let output = sammy.run(&["probe", "--report"]);
+
+    // What is said about the Monitor that is left out must be as fit to paste
+    // as the report of the one that answered.
+    let said = stderr(&output);
+    let named: Vec<&str> = ["Kitchen", "Robin", "kitchen-1", "study-2", host.as_str()]
+        .into_iter()
+        .filter(|value| said.contains(value) || stdout(&output).contains(value))
+        .collect();
+    assert_eq!(
+        (
+            output.status.code(),
+            stdout(&output).matches("SammyDeck probe report").count(),
+            said.contains("left out"),
+            named
+        ),
+        (Some(1), 1, true, Vec::new())
+    );
+    drop(answering);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_report_of_no_monitor_prints_nothing_to_paste() {
+    let (sammy, monitor) = paired_with(Options::default()).await;
+    drop(monitor);
+
+    let output = sammy.run(&["probe", "--report"]);
+
+    assert_eq!(
+        (
+            output.status.code(),
+            stdout(&output),
+            stderr(&output).contains("issues/new")
+        ),
+        (Some(1), String::new(), false)
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

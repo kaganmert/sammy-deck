@@ -442,9 +442,16 @@ pub struct PairedClient<'store> {
 }
 
 impl PairedClient<'_> {
-    /// The Pairing this client was opened for.
-    pub(crate) fn monitor(&self) -> &PairedMonitor {
-        &self.monitor
+    /// The model code of the Monitor, as of the Pairing.
+    pub(crate) fn model(&self) -> &str {
+        &self.monitor.model
+    }
+
+    /// Calls `method` with the access token and nothing else, which on every
+    /// known method reads. This is all that code outside this module can send
+    /// to a Monitor without going through [`PairedClient::change`].
+    pub(crate) async fn ask(&self, method: &str) -> Result<Map<String, Json>> {
+        self.call(method, None).await
     }
 
     /// Where the Monitor is reached. This changes when a call finds that the
@@ -646,11 +653,7 @@ impl PairedClient<'_> {
 
     /// Calls a method on the Monitor, wherever the Monitor is now: if it is not
     /// at the address it was last reached at, it is looked for and tried there.
-    pub(crate) async fn call(
-        &self,
-        method: &str,
-        change: Option<(&str, Json)>,
-    ) -> Result<Map<String, Json>> {
+    async fn call(&self, method: &str, change: Option<(&str, Json)>) -> Result<Map<String, Json>> {
         let first = self
             .client()
             .call_paired(method, &self.token, change.clone())

@@ -8,9 +8,9 @@ body:
       value: |
         Thank you. SammyDeck has been run against few models, and a report from yours tells the project which Capabilities it has.
 
-        Run `sammy probe --report` (or `sammy probe --explore`, which also looks for things nobody has documented yet) and paste what it prints below. Neither changes anything on your monitor.
+        Run `sammy probe --report` and paste what it prints below. It changes nothing on your monitor. `sammy probe --explore` prints the same and also looks for things nobody has documented yet; the README says what that involves.
 
-        The report holds the model code and what kind of answer your monitor gave to each method. It does not hold the answers themselves, nor the monitor's name, id, address or anything else that says whose it is. It is short: please read it before you post it.
+        The report holds the model code and the shape of what your monitor answered to each method. It does not hold the answers themselves, nor the monitor's name, id, address or anything else that says whose it is. It is short: please read it before you post it.
   - type: textarea
     id: report
     attributes:
