@@ -328,6 +328,26 @@ impl Capability {
         &ALL[0]
     }
 
+    /// Volume: how loud the Monitor's own sound is.
+    pub fn volume() -> &'static Self {
+        &ALL[20]
+    }
+
+    /// Mute: whether the Monitor's sound is silenced.
+    pub fn mute() -> &'static Self {
+        &ALL[21]
+    }
+
+    /// Input: which of its Inputs the Monitor is showing.
+    pub fn input() -> &'static Self {
+        &ALL[24]
+    }
+
+    /// Power: whether the Monitor is on, or Off.
+    pub fn power() -> &'static Self {
+        &ALL[25]
+    }
+
     /// Understands what somebody typed as a change to this Capability.
     ///
     /// A range takes a number to set (`20`) or a signed number of steps to move
@@ -529,6 +549,20 @@ mod tests {
                 Ok(Change::To(Value::Switch(true))),
                 Ok(Change::To(Value::Switch(false)))
             )
+        );
+    }
+
+    #[test]
+    fn the_capabilities_that_have_a_name_in_the_code_are_the_ones_named() {
+        assert_eq!(
+            [
+                Capability::brightness().key,
+                Capability::volume().key,
+                Capability::mute().key,
+                Capability::input().key,
+                Capability::power().key,
+            ],
+            ["brightness", "volume", "mute", "input", "power"]
         );
     }
 

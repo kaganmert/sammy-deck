@@ -16,7 +16,7 @@ The rest of a Monitor's card: volume with mute, the Input it is showing, and pow
 - [ ] The card of a Monitor that is Unreachable says so and names the likely reasons (unplugged, on another network, IP Remote switched off). It has nothing to press.
 - [ ] The card of a Monitor that has ended the Pairing says so and says how to pair again.
 - [ ] A Capability the Monitor does not have has no control on the card. One that is Unavailable is shown greyed.
-- [ ] The fake Monitor can be Off the way the S9 is (answering, reporting its power as Off) and can be stopped, so all three states are covered by automated tests.
+- [x] The fake Monitor can be Off the way the S9 is (answering, reporting its power as Off) and can be stopped, so all three states are covered by automated tests.
 - [ ] Verified by hand against a real Monitor: volume, mute, off, on.
 
 ## Notes
@@ -31,3 +31,23 @@ What a ViewFinity S9 did when tried by hand with `sammy` on 2026-12-12:
 Not known: whether a Monitor that has been Off for hours still answers. If it does not, it will look Unreachable; that is the case Wake-on-LAN would be for, and it is not part of this issue.
 
 ## Comments
+
+**Implemented on `feature/SYK-06`. Nobody has seen it in the app yet.** The session that wrote it cannot click a menu bar icon, so every criterion that is about what the card looks like or does when pressed stays open until the user has tried it. The one ticked is the one the tests prove.
+
+What stands behind each criterion as of now:
+
+- What a card holds in each state, and every change that can be made from it, is `QuickPanel` in `crates/core`, tested against the fake Monitor (`crates/core/tests/quick_panel.rs`, 22 tests): on with its controls, Off, Unreachable, a Pairing the Monitor ended, a Capability the Monitor does not have, one that is Unavailable, volume, mute, off, on, and an Input that becomes known when the Monitor reports it.
+- The interface was looked at in headless Chrome through `/preview.html` in each of those states. Nothing was pressed there.
+
+Decisions worth knowing about:
+
+- A card is in one of six states: being asked, on, Off, Unreachable, Pairing ended, or could not be asked for another reason, which shows the reason as it is (a credential store that refuses, for one).
+- Power is asked first. A Monitor that says Off is asked nothing else. A Monitor without Power is taken to be on and has no power button.
+- Mute, power and Input answer with the whole card, asked for again after the change, since one change can bring others: a Monitor that was turned on has its controls back. A Monitor that goes on saying Off for a moment after being turned on keeps its Off card until the open panel asks again, within three seconds.
+- The Inputs to choose from are the ones the Monitor has itself reported, not the ones SammyDeck ships with: a name that was never seen on this Monitor may be one it refuses.
+- An Unavailable control is greyed and has a dash for a value. Unavailable Mute greys the button.
+- A reading that was asked for before a change made from the panel is dropped whole, not merged; the next one is at most three seconds away.
+- The fake Monitor already could be Off (it reports what it was last told) and stops when dropped. What it gained is `refuse`, to make a method it has Unavailable.
+- An open panel now asks each Monitor five things every three seconds, one after the other on one connection.
+
+Not verified: everything in the app itself (the look of the card, the buttons, the Input choice, Turkish), and a real Monitor: volume, mute, off, on.

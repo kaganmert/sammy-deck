@@ -7,11 +7,23 @@ import * as __TAURI_EVENT from "@tauri-apps/api/event";
 /** Commands */
 export const commands = {
 	/**
-	 * Moves a Monitor's Brightness to where its slider was dragged. Answers with
+	 * Moves a range of a Monitor to where its slider was dragged. Answers with
 	 * what the Monitor reported, or nothing when a later position took this one's
 	 * place before it was sent.
 	 */
-	slideBrightness: (monitorId: string, position: number, options?: InvokeOptions) => __TAURI_INVOKE<Level | null>("slide_brightness", { monitorId, position }, options),
+	slide: (monitorId: string, slider: Slider, position: number, options?: InvokeOptions) => __TAURI_INVOKE<Level | null>("slide", { monitorId, slider, position }, options),
+	/**
+	 * Mutes a Monitor's sound, or lets it sound again. Answers with what the
+	 * Monitor's card shows then.
+	 */
+	mute: (monitorId: string, muted: boolean, options?: InvokeOptions) => __TAURI_INVOKE<Card_Serialize>("mute", { monitorId, muted }, options),
+	/** Turns a Monitor on, or off. Answers with what the Monitor's card shows then. */
+	turn: (monitorId: string, on: boolean, options?: InvokeOptions) => __TAURI_INVOKE<Card_Serialize>("turn", { monitorId, on }, options),
+	/**
+	 * Makes a Monitor show one of the Inputs it is known to have. Answers with
+	 * what the Monitor's card shows then.
+	 */
+	showInput: (monitorId: string, input: string, options?: InvokeOptions) => __TAURI_INVOKE<Card_Serialize>("show_input", { monitorId, input }, options),
 	/** The language the interface is in. */
 	language: (options?: InvokeOptions) => __TAURI_INVOKE<Language>("language", undefined, options),
 	/** Closes the Quick Panel. */
@@ -69,20 +81,44 @@ export type Card = Card_Serialize | Card_Deserialize;
 export type Card_Deserialize = {
 	monitorId: string,
 	name: string,
-	/**  Nothing if the Monitor did not say. */
-	brightness?: Level | null,
-	/**  Whether the Monitor is being asked for the first time. */
-	asking: boolean,
+	state: State_Deserialize,
 };
 
 /**  What the Quick Panel shows for one Monitor. */
 export type Card_Serialize = {
 	monitorId: string,
 	name: string,
-	/**  Nothing if the Monitor did not say. */
-	brightness: Level | null,
-	/**  Whether the Monitor is being asked for the first time. */
-	asking: boolean,
+	state: State_Serialize,
+};
+
+/**
+ *  What a card has for one Capability. Nothing if the Monitor does not have
+ *  it; a control without a value if it is Unavailable.
+ */
+export type Control<T> = Control_Serialize<T> | Control_Deserialize<T>;
+
+/**
+ *  What a card has for one Capability. Nothing if the Monitor does not have
+ *  it; a control without a value if it is Unavailable.
+ */
+export type Control_Deserialize<T> = {
+	exists: boolean,
+	value?: T | null,
+};
+
+/**
+ *  What a card has for one Capability. Nothing if the Monitor does not have
+ *  it; a control without a value if it is Unavailable.
+ */
+export type Control_Serialize<T> = {
+	exists: boolean,
+	value: T | null,
+};
+
+/**  The Input a Monitor is showing, among the ones it has itself reported. */
+export type Input = {
+	showing: string,
+	known: string[],
 };
 
 /**  The languages the interface is in. */
@@ -111,6 +147,26 @@ export type PanelShown_Serialize = {
 	/**  Why there are no cards, when that is because the Pairings could not be read. */
 	problem: string | null,
 };
+
+/**  A range that has a slider on the card. */
+export type Slider = "brightness" | "volume";
+
+/**  What a card shows of its Monitor. */
+export type State = State_Serialize | State_Deserialize;
+
+/**  What a card shows of its Monitor. */
+export type State_Deserialize = 
+/**  Nothing yet: the Monitor is being asked for the first time. */
+{ is: "asking" } | { is: "on"; brightness: Control_Deserialize<Level>; volume: Control_Deserialize<Level>; mute: Control_Deserialize<boolean>; input: Control_Deserialize<Input>; canBeTurnedOff: boolean } | { is: "off" } | { is: "unreachable" } | { is: "pairingEnded" } | 
+/**  The Monitor could not be asked, for the reason given. */
+{ is: "problem"; reason: string };
+
+/**  What a card shows of its Monitor. */
+export type State_Serialize = 
+/**  Nothing yet: the Monitor is being asked for the first time. */
+{ is: "asking" } | { is: "on"; brightness: Control_Serialize<Level>; volume: Control_Serialize<Level>; mute: Control_Serialize<boolean>; input: Control_Serialize<Input>; canBeTurnedOff: boolean } | { is: "off" } | { is: "unreachable" } | { is: "pairingEnded" } | 
+/**  The Monitor could not be asked, for the reason given. */
+{ is: "problem"; reason: string };
 
 /* Tauri Specta runtime */
 type EventEmit<T> = [T] extends [null] ? () => Promise<void> : (payload: T) => Promise<void>;

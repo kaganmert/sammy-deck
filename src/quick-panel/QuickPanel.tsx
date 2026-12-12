@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { commands, events } from "@/bindings";
-import type { PanelShown } from "@/bindings";
+import type { Card_Serialize as Card, PanelShown_Serialize as PanelShown } from "@/bindings";
 import { words } from "@/i18n";
-import { MonitorCard } from "./MonitorCard";
+import { Command, MonitorCard } from "./MonitorCard";
 
 /** The Quick Panel: a card for each paired Monitor. */
 export function QuickPanel() {
@@ -39,14 +39,23 @@ export function QuickPanel() {
     return () => window.removeEventListener("keydown", closeOnEscape);
   }, []);
 
+  // A change made on a card answers with what the card shows then, ahead of
+  // the next time the panel is told.
+  function show(card: Card) {
+    setShown(
+      (shown) =>
+        shown && { ...shown, cards: shown.cards.map((other) => (other.monitorId === card.monitorId ? card : other)) },
+    );
+  }
+
   return (
     <div ref={content} className="flex flex-col gap-2 bg-panel p-2 font-sans">
-      <Content shown={shown} />
+      <Content shown={shown} show={show} />
     </div>
   );
 }
 
-function Content({ shown }: { shown: PanelShown | null }) {
+function Content({ shown, show }: { shown: PanelShown | null; show: (card: Card) => void }) {
   if (shown === null) {
     return <Note>{words.asking}</Note>;
   }
@@ -63,13 +72,13 @@ function Content({ shown }: { shown: PanelShown | null }) {
       <Note>
         <span className="block font-semibold text-foreground">{words.noMonitors}</span>
         <span className="mt-1 block">{words.pairFromTerminal}</span>
-        <code className="mt-1.5 inline-block rounded-md bg-muted px-1.5 py-0.5 font-mono text-[12px] text-foreground select-text">
-          sammy pair
-        </code>
+        <span className="block">
+          <Command>sammy pair</Command>
+        </span>
       </Note>
     );
   }
-  return shown.cards.map((card) => <MonitorCard key={card.monitorId} card={card} />);
+  return shown.cards.map((card) => <MonitorCard key={card.monitorId} card={card} show={show} />);
 }
 
 function Note({ children }: { children: React.ReactNode }) {

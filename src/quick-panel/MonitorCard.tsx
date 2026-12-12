@@ -1,35 +1,221 @@
 import { useEffect, useRef, useState } from "react";
 import { commands } from "@/bindings";
-import type { Card, Level } from "@/bindings";
+import type { Card_Serialize as Card, Control_Serialize as Control, Input, Level, Slider as Which } from "@/bindings";
+import { MutedIcon, PowerIcon, SoundIcon } from "@/components/ui/icons";
 import { Slider } from "@/components/ui/slider";
 import { words } from "@/i18n";
+import { cn } from "@/lib/utils";
+
+/** What a card is told to show after something on it was changed. */
+type Show = (card: Card) => void;
 
 /** One Monitor in the Quick Panel. */
-export function MonitorCard({ card }: { card: Card }) {
+export function MonitorCard({ card, show }: { card: Card; show: Show }) {
+  const [changing, setChanging] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const state = card.state;
+
+  /** Waits for a change that answers with the Monitor's card, and shows that. */
+  function change(asked: Promise<Card>) {
+    setChanging(true);
+    asked
+      .then((card) => {
+        setFailed(false);
+        show(card);
+      })
+      .catch(() => setFailed(true))
+      .finally(() => setChanging(false));
+  }
+
   return (
     <section className="rounded-xl bg-card px-3 pt-2.5 pb-3 ring-[0.5px] ring-ring">
-      <h2 className="truncate text-[13px] leading-5 font-semibold text-foreground">{card.name}</h2>
-      {card.brightness ? (
-        <Brightness monitorId={card.monitorId} read={card.brightness} />
-      ) : (
-        <p className="text-[12px] leading-5 text-muted-foreground">
-          {card.asking ? words.askingThisOne : words.noAnswer}
-        </p>
+      <header className="flex items-center gap-2">
+        <h2 className="min-w-0 flex-1 truncate text-[13px] leading-5 font-semibold text-foreground">{card.name}</h2>
+        {state.is === "on" && state.canBeTurnedOff && (
+          <RoundButton
+            label="Power"
+            title={words.turnOff}
+            disabled={changing}
+            onClick={() => change(commands.turn(card.monitorId, false))}
+          >
+            <PowerIcon />
+          </RoundButton>
+        )}
+      </header>
+
+      {state.is === "asking" && <Line>{words.askingThisOne}</Line>}
+
+      {state.is === "on" && (
+        <>
+          <Range monitorId={card.monitorId} which="brightness" name="Brightness" control={state.brightness} />
+          <Range monitorId={card.monitorId} which="volume" name="Volume" control={state.volume}>
+            {state.mute.exists && (
+              <RoundButton
+                label="Mute"
+                pressed={state.mute.value === true}
+                disabled={changing || state.mute.value === null}
+                onClick={() => change(commands.mute(card.monitorId, state.mute.value !== true))}
+              >
+                {state.mute.value === true ? <MutedIcon /> : <SoundIcon />}
+              </RoundButton>
+            )}
+          </Range>
+          <InputOf
+            control={state.input}
+            disabled={changing}
+            onChosen={(input) => change(commands.showInput(card.monitorId, input))}
+          />
+        </>
       )}
+
+      {state.is === "off" && (
+        <div className="mt-1 flex items-center justify-between gap-2">
+          <Line>{words.off}</Line>
+          <button
+            type="button"
+            className="rounded-full bg-muted px-3 text-[12px] leading-6 font-medium text-foreground active:opacity-70 disabled:opacity-50"
+            disabled={changing}
+            onClick={() => change(commands.turn(card.monitorId, true))}
+          >
+            {changing ? words.turningOn : words.turnOn}
+          </button>
+        </div>
+      )}
+
+      {state.is === "unreachable" && (
+        <>
+          <Line>{words.unreachable}</Line>
+          <Line>{words.unreachableWhy}</Line>
+        </>
+      )}
+
+      {state.is === "pairingEnded" && (
+        <>
+          <Line>{words.pairingEnded}</Line>
+          <Line>{words.pairAgain}</Line>
+          <Command>sammy pair</Command>
+        </>
+      )}
+
+      {state.is === "problem" && (
+        <>
+          <Line>{words.couldNotAsk}</Line>
+          <p className="text-[12px] leading-4 text-muted-foreground select-text">{state.reason}</p>
+        </>
+      )}
+
+      {failed && <Line>{words.notChanged}</Line>}
     </section>
   );
 }
 
+function Line({ children }: { children: React.ReactNode }) {
+  return <p className="text-[12px] leading-5 text-muted-foreground">{children}</p>;
+}
+
+/** Something to type into a terminal. */
+export function Command({ children }: { children: React.ReactNode }) {
+  return (
+    <code className="mt-1.5 inline-block rounded-md bg-muted px-1.5 py-0.5 font-mono text-[12px] text-foreground select-text">
+      {children}
+    </code>
+  );
+}
+
+/** A small round button with a mark in it. `pressed` makes it a switch that is on. */
+function RoundButton({
+  label,
+  title,
+  pressed,
+  disabled,
+  onClick,
+  children,
+}: {
+  label: string;
+  title?: string;
+  pressed?: boolean;
+  disabled?: boolean;
+  onClick: () => void;
+  children: React.ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      aria-label={label}
+      aria-pressed={pressed}
+      title={title ?? label}
+      disabled={disabled}
+      onClick={onClick}
+      className={cn(
+        "size-[22px] shrink-0 rounded-full p-1 active:opacity-70 disabled:opacity-50",
+        pressed ? "bg-primary text-white" : "bg-muted text-foreground",
+      )}
+    >
+      {children}
+    </button>
+  );
+}
+
+/** The slider of a range, with its name and, after the name, whatever goes with it. */
+function Range({
+  monitorId,
+  which,
+  name,
+  control,
+  children,
+}: {
+  monitorId: string;
+  which: Which;
+  name: string;
+  control: Control<Level>;
+  children?: React.ReactNode;
+}) {
+  if (!control.exists) {
+    return null;
+  }
+  if (control.value === null) {
+    // Unavailable: there, and not to be used.
+    return (
+      <div className="mt-1 opacity-45" title={words.unavailable}>
+        <div className="flex items-center gap-2 text-[12px] leading-5 text-muted-foreground">
+          <span className="flex-1">{name}</span>
+          <span>—</span>
+        </div>
+        <Slider className="mt-1" aria-label={name} min={0} max={1} value={0} disabled />
+      </div>
+    );
+  }
+  return (
+    <Sliding monitorId={monitorId} which={which} name={name} read={control.value}>
+      {children}
+    </Sliding>
+  );
+}
+
 /**
- * The Brightness slider. The knob follows the pointer while it is held; the
- * number is always what the Monitor last answered.
+ * A slider that changes the Monitor while it is dragged. The knob follows the
+ * pointer while it is held; the number is always what the Monitor last
+ * answered.
  */
-function Brightness({ monitorId, read }: { monitorId: string; read: Level }) {
+function Sliding({
+  monitorId,
+  which,
+  name,
+  read,
+  children,
+}: {
+  monitorId: string;
+  which: Which;
+  name: string;
+  read: Level;
+  children?: React.ReactNode;
+}) {
   const [answered, setAnswered] = useState(read.value);
   const [dragged, setDragged] = useState<number | null>(null);
   const [failed, setFailed] = useState(false);
   const held = useRef(false);
   const onTheirWay = useRef(0);
+  const labelled = `${monitorId}-${which}`;
 
   // Each time the panel is told what to show, `read` is new. It counts unless
   // the slider is held or a change made here is still on its way, which it may
@@ -52,7 +238,7 @@ function Brightness({ monitorId, read }: { monitorId: string; read: Level }) {
     setDragged(position);
     onTheirWay.current += 1;
     commands
-      .slideBrightness(monitorId, position)
+      .slide(monitorId, which, position)
       .then((level) => {
         // Nothing comes back for a position that a later one took the place of.
         if (level) {
@@ -74,20 +260,65 @@ function Brightness({ monitorId, read }: { monitorId: string; read: Level }) {
 
   return (
     <div className="mt-1">
-      <div className="flex items-baseline justify-between text-[12px] leading-5 text-muted-foreground">
-        <span id={`${monitorId}-brightness`}>{words.brightness}</span>
-        <output className="tabular-nums">{answered}</output>
+      <div className="flex items-center gap-2 text-[12px] leading-5 text-muted-foreground">
+        <span id={labelled} className="flex-1">
+          {name}
+        </span>
+        {children}
+        <output className="min-w-5 text-right tabular-nums">{answered}</output>
       </div>
       <Slider
         className="mt-1"
-        aria-labelledby={`${monitorId}-brightness`}
+        aria-labelledby={labelled}
         min={read.min}
         max={read.max}
         value={dragged ?? answered}
         onValueChange={slide}
         onValueCommitted={release}
       />
-      {failed && <p className="mt-1.5 text-[12px] leading-4 text-muted-foreground">{words.notChanged}</p>}
+      {failed && <Line>{words.notChanged}</Line>}
+    </div>
+  );
+}
+
+/**
+ * The Input the Monitor is showing. A Monitor does not list its Inputs, so
+ * there is something to choose from only once it has reported more than one.
+ */
+function InputOf({
+  control,
+  disabled,
+  onChosen,
+}: {
+  control: Control<Input>;
+  disabled: boolean;
+  onChosen: (input: string) => void;
+}) {
+  if (!control.exists) {
+    return null;
+  }
+  const input = control.value;
+  return (
+    <div
+      className={cn("mt-2 flex items-center gap-2 text-[12px] leading-5 text-muted-foreground", !input && "opacity-45")}
+      title={input ? undefined : words.unavailable}
+    >
+      <span className="flex-1">Input</span>
+      {input && input.known.length > 1 ? (
+        <select
+          aria-label="Input"
+          className="max-w-[60%] rounded-md bg-muted px-1.5 text-[12px] leading-5 text-foreground disabled:opacity-50"
+          value={input.showing}
+          disabled={disabled}
+          onChange={(event) => onChosen(event.target.value)}
+        >
+          {input.known.map((known) => (
+            <option key={known}>{known}</option>
+          ))}
+        </select>
+      ) : (
+        <span className="truncate text-foreground">{input ? input.showing : "—"}</span>
+      )}
     </div>
   );
 }
