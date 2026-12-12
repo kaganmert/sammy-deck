@@ -44,6 +44,7 @@ use std::fmt;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, UdpSocket};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use axum::Router;
 use axum::extract::State;
@@ -282,6 +283,10 @@ struct Inner {
     pairings_granted: usize,
     ip_control_requests: usize,
     fields_beyond_the_token: Vec<String>,
+    /// Every value a request carried for a field, in the order they arrived.
+    written: Vec<(String, Value)>,
+    /// How long the monitor takes over each IP Control request.
+    answering_time: Duration,
 }
 
 type Shared = Arc<Mutex<Inner>>;
@@ -320,6 +325,8 @@ impl FakeMonitor {
             pairings_granted: 0,
             ip_control_requests: 0,
             fields_beyond_the_token: Vec::new(),
+            written: Vec::new(),
+            answering_time: Duration::ZERO,
         }));
         let listening =
             Listening::start(&inner, &certificate, ip_control_port, device_info_port).await?;
@@ -425,6 +432,24 @@ impl FakeMonitor {
     /// whatever method.
     pub fn fields_beyond_the_token(&self) -> Vec<String> {
         self.lock().fields_beyond_the_token.clone()
+    }
+
+    /// Every value that requests carried for the field of that name, such as
+    /// `backlight`, in the order they arrived, whether or not the monitor
+    /// accepted them.
+    pub fn written(&self, field: &str) -> Vec<Value> {
+        self.lock()
+            .written
+            .iter()
+            .filter(|(written, _)| written == field)
+            .map(|(_, value)| value.clone())
+            .collect()
+    }
+
+    /// Makes the monitor take this long over every IP Control request from now
+    /// on. A real one takes a while; a test uses this to have requests overlap.
+    pub fn answer_after(&self, time: Duration) {
+        self.lock().answering_time = time;
     }
 
     /// How many IP Control requests have reached the monitor, whatever their outcome.
@@ -664,6 +689,8 @@ async fn serve_connection<S: AsyncRead + AsyncWrite + Unpin>(connection: &mut S,
             let _ = connection.write_all(BAD_REQUEST).await;
             return;
         };
+        let answering_time = lock(inner).answering_time;
+        tokio::time::sleep(answering_time).await;
         let reply = answer(&mut lock(inner), body).to_string();
         let response = format!(
             "HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=\"utf-8\"\r\nContent-Length: {}\r\n\r\n{reply}",
@@ -800,6 +827,12 @@ fn answer(inner: &mut Inner, body: &[u8]) -> Value {
             .keys()
             .filter(|field| *field != "AccessToken")
             .map(|field| format!("{method}.{field}")),
+    );
+    inner.written.extend(
+        params
+            .iter()
+            .filter(|(field, _)| *field != "AccessToken")
+            .map(|(field, value)| (field.clone(), value.clone())),
     );
 
     if inner

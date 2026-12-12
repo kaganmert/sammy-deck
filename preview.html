@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>SammyDeck: the Quick Panel in a browser</title>
+    <style>
+      /* Stands in for the window: its width, and something behind it to see through to. */
+      html {
+        min-height: 100%;
+        background: linear-gradient(135deg, #7d8ba1, #c9b8a8) fixed !important;
+      }
+      @media (prefers-color-scheme: dark) {
+        html {
+          background: linear-gradient(135deg, #1d2430, #3a2f2a) fixed !important;
+        }
+      }
+      body {
+        width: 320px;
+        margin: 24px !important;
+        border-radius: 14px;
+        background: rgb(246 246 246 / 0.72) !important;
+        backdrop-filter: blur(30px) saturate(1.8);
+        box-shadow: 0 10px 40px rgb(0 0 0 / 0.3);
+      }
+      @media (prefers-color-scheme: dark) {
+        body {
+          background: rgb(40 40 40 / 0.72) !important;
+        }
+      }
+    </style>
+  </head>
+
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/preview.ts"></script>
+  </body>
+</html>

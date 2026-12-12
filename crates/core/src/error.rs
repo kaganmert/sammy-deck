@@ -29,6 +29,10 @@ pub enum Error {
     #[error("the Monitor no longer accepts this computer's Pairing")]
     PairingRejected,
 
+    /// There is no Pairing with the Monitor that was named.
+    #[error("this computer is not paired with that Monitor")]
+    NotPaired,
+
     /// The Monitor is paired, but its access token is missing from the credential store.
     #[error("the access token for this Monitor is missing from the credential store")]
     MissingToken,

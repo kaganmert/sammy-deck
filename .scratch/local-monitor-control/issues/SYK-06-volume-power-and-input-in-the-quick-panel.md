@@ -1,0 +1,33 @@
+# SYK-06: Volume, power and Input in the Quick Panel
+
+Status: ready-for-agent
+Blocked by: SYK-05
+
+## What to build
+
+The rest of a Monitor's card: volume with mute, the Input it is showing, and power. With power comes what a card looks like when its Monitor is Off, when it is Unreachable, and when the Monitor has ended the Pairing.
+
+## Acceptance criteria
+
+- [ ] The card has a volume slider that behaves as the Brightness slider does, and a mute button.
+- [ ] The card shows the Monitor's Input. It is a label while only one Input is known for that Monitor, and a choice among the known ones once the Monitor has reported more than one.
+- [ ] The card has a power button, set apart from the sliders. It turns the Monitor off without asking for confirmation.
+- [ ] The card of a Monitor that is Off shows only its name, that it is Off, and a button that turns it on. Turning on uses IP Control. The card shows its controls again once the Monitor reports that it is on.
+- [ ] The card of a Monitor that is Unreachable says so and names the likely reasons (unplugged, on another network, IP Remote switched off). It has nothing to press.
+- [ ] The card of a Monitor that has ended the Pairing says so and says how to pair again.
+- [ ] A Capability the Monitor does not have has no control on the card. One that is Unavailable is shown greyed.
+- [ ] The fake Monitor can be Off the way the S9 is (answering, reporting its power as Off) and can be stopped, so all three states are covered by automated tests.
+- [ ] Verified by hand against a real Monitor: volume, mute, off, on.
+
+## Notes
+
+What a ViewFinity S9 did when tried by hand with `sammy` on 2026-12-12:
+
+- Volume and mute are written and read back. Muting does not change the volume.
+- Turned off, the S9 keeps answering IP Control. It reports its power as Off, its Brightness can still be read, and reading every ten seconds for a hundred seconds did not turn it on. Device info on port 8001 reports `PowerState` as `standby`.
+- `powerOn` over IP Control turned it on in under seven seconds.
+- Writing the Input it was already on was accepted. Eleven guessed names for its other Input were refused. This is why Input is only shown until the Monitor has reported another one.
+
+Not known: whether a Monitor that has been Off for hours still answers. If it does not, it will look Unreachable; that is the case Wake-on-LAN would be for, and it is not part of this issue.
+
+## Comments

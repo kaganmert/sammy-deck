@@ -8,7 +8,9 @@ SammyDeck is not affiliated with Samsung.
 
 ## Status
 
-Early. What works today is the `sammy` command: finding monitors on the network, pairing, and reading or changing what a monitor reports (Brightness, picture, sound, input, power). It has been tried on one model, a ViewFinity S9 (LS27C902), where everything was read and only Brightness was changed. The desktop app is still the empty Tauri shell. `.scratch/local-monitor-control/spec.md` describes where this is going.
+Early. What works today is the `sammy` command: finding monitors on the network, pairing, and reading or changing what a monitor reports (Brightness, picture, sound, input, power). It has been tried on one model, a ViewFinity S9 (LS27C902), where everything was read and Brightness, volume, mute and power were changed.
+
+The desktop app has its first piece: an icon in the macOS menu bar that opens the Quick Panel, with a Brightness slider for each paired monitor. It has no way to pair yet, so pair with `sammy pair` first. `.scratch/local-monitor-control/spec.md` describes where this is going.
 
 ## The `sammy` command
 
@@ -99,9 +101,10 @@ SammyDeck assumes the network your monitor is on is one you trust.
 ## Layout
 
 ```
-src/                  React + TypeScript frontend (Vite)
+src/                  React + TypeScript frontend (Vite, Tailwind, shadcn/ui)
 src/bindings.ts       Generated typed client for the Rust commands. Do not edit.
-src-tauri/            Tauri shell: window, plugins, and the commands exposed to the frontend
+src/preview.ts        The Quick Panel in a browser, with a stand-in for the Rust side
+src-tauri/            Tauri shell: the menu bar icon, the windows, and the commands exposed to the frontend
 crates/core/          Everything that talks to a monitor, independent of Tauri
 crates/cli/           The sammy command
 crates/fake-monitor/  A stand-in monitor for tests and for development without the hardware
@@ -110,7 +113,7 @@ GLOSSARY.md           The project's vocabulary
 docs/adr/             Decisions and why they were made
 ```
 
-`src-tauri` is a thin bridge: a command takes its arguments, calls into `crates/core`, and returns the result. Keep logic in `crates/core` so it can be tested without the app.
+`src-tauri` is a thin bridge: a command takes its arguments, calls into `crates/core`, and returns the result. Keep logic in `crates/core` so it can be tested without the app. What the Quick Panel shows and does is in `crates/core` too (`QuickPanel`), tested against the fake monitor; the interface draws it and follows the pointer.
 
 ## Requirements
 
@@ -153,6 +156,18 @@ The fake monitor announces itself the way a real one does, so `discover` lists i
 The fake monitor has every Capability that answered on the S9, starting at the values the S9 reported (Brightness aside, which starts at 25). Which values it accepts when written to is made up, since only Brightness was ever written on the real one.
 
 If your monitor behaves differently from the fake one, that is worth an issue: the fake is only as good as the one monitor it was modelled on.
+
+### The app without a monitor
+
+The app honours the same variables, so with the fake monitor running and paired as above:
+
+```sh
+SAMMY_DECK_CONFIG_DIR=/tmp/sammy-dev SAMMY_DECK_SECRETS=file pnpm tauri dev
+```
+
+Click the icon in the menu bar. Dragging the slider changes the fake monitor's Brightness, and `sammy brightness 10` in the other terminal shows up in the open panel within a few seconds.
+
+To work on how the Quick Panel looks without the app at all, run `pnpm dev` and open `http://localhost:1420/preview.html` in a browser. A stand-in answers for the Rust side. `?show=none`, `?show=silent`, `?show=unreadable` and `?show=asking` show the panel's other states, and `&in=tr` shows them in Turkish.
 
 ## Adding a command
 

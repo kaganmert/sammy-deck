@@ -1,0 +1,61 @@
+@import "tailwindcss";
+@import "shadcn/tailwind.css";
+
+/*
+ * No palette of its own: the system font, the system's light or dark
+ * appearance and its accent colour. Everything else is black or white at some
+ * opacity, so it sits on whatever is behind the panel.
+ */
+@theme inline {
+  --font-sans: system-ui, -apple-system, "Segoe UI", sans-serif;
+  --color-foreground: var(--foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-primary: var(--primary);
+  --color-card: var(--card);
+  --color-ring: var(--ring);
+  --color-panel: var(--panel);
+}
+
+:root {
+  color-scheme: light dark;
+  /* The accent colour of macOS as shipped, for a browser that cannot name the user's. */
+  --primary: #0a84ff;
+  --foreground: rgb(0 0 0 / 0.88);
+  --muted-foreground: rgb(0 0 0 / 0.5);
+  --muted: rgb(0 0 0 / 0.1);
+  --card: rgb(255 255 255 / 0.55);
+  --ring: rgb(0 0 0 / 0.12);
+  /* Where the window is not see-through, the panel needs a background of its own. */
+  --panel: Canvas;
+}
+
+@supports (color: AccentColor) {
+  :root {
+    --primary: AccentColor;
+  }
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --foreground: rgb(255 255 255 / 0.92);
+    --muted-foreground: rgb(255 255 255 / 0.55);
+    --muted: rgb(255 255 255 / 0.16);
+    --card: rgb(255 255 255 / 0.08);
+    --ring: rgb(255 255 255 / 0.18);
+  }
+}
+
+/* On macOS the window is the system's own see-through material. */
+:root[data-platform="macos"] {
+  --panel: transparent;
+}
+
+html,
+body {
+  background: transparent;
+  overflow: hidden;
+  cursor: default;
+  user-select: none;
+  -webkit-user-select: none;
+}
