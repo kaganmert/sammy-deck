@@ -28,7 +28,7 @@ mod tls;
 pub use brightness::Brightness;
 pub use capability::{Capability, Change, Kind, Reading, Value};
 pub use client::{AccessToken, Address, GrantedPairing, MonitorClient};
-pub use deck::{Deck, Found, Pairing};
+pub use deck::{Deck, Found, PairingAttempt};
 pub use device_info::MonitorInfo;
 pub use discovery::{DiscoveredMonitor, Discovery, MDNS_PORT_VARIABLE};
 pub use error::{Error, Result};

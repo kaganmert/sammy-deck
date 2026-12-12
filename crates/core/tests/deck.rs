@@ -9,7 +9,7 @@ use std::net::TcpListener;
 use std::time::Duration;
 
 use sammy_deck_core::{
-    Address, Deck, Discovery, Found, PairedMonitor, Pairing, PairingStore, SecretsFile,
+    Address, Deck, Discovery, Found, PairedMonitor, PairingAttempt, PairingStore, SecretsFile,
 };
 use sammy_deck_fake_monitor::{FakeMonitor, Options, unused_mdns_port};
 use tempfile::TempDir;
@@ -116,7 +116,7 @@ async fn pairing_with_a_monitor_adds_it_to_the_monitors_the_deck_lists() {
 
     let listed = deck.monitors().unwrap();
     assert_eq!(names(&listed), vec!["Desk"]);
-    assert_eq!(pairing, Pairing::Paired(listed[0].clone()));
+    assert_eq!(pairing, PairingAttempt::Paired(listed[0].clone()));
 }
 
 #[tokio::test]
@@ -131,7 +131,7 @@ async fn a_prompt_that_nobody_approves_ends_the_pairing_as_not_approved() {
 
     let pairing = deck.pair_with(address_of(&monitor)).await;
 
-    assert_eq!(pairing, Pairing::NotApproved);
+    assert_eq!(pairing, PairingAttempt::NotApproved);
     assert_eq!(deck.monitors().unwrap(), vec![]);
 }
 
@@ -147,7 +147,7 @@ async fn pairing_with_a_monitor_that_has_ip_remote_off_ends_by_saying_so() {
 
     let pairing = deck.pair_with(address_of(&monitor)).await;
 
-    assert_eq!(pairing, Pairing::IpRemoteOff);
+    assert_eq!(pairing, PairingAttempt::IpRemoteOff);
 }
 
 #[tokio::test]
@@ -168,7 +168,7 @@ async fn pairing_at_an_address_where_nothing_listens_ends_with_no_answer() {
         })
         .await;
 
-    assert_eq!(pairing, Pairing::NoAnswer);
+    assert_eq!(pairing, PairingAttempt::NoAnswer);
 }
 
 #[tokio::test]
@@ -193,7 +193,57 @@ async fn pairing_with_something_that_is_not_a_samsung_monitor_ends_by_saying_so(
         })
         .await;
 
-    assert_eq!(pairing, Pairing::NotAMonitor);
+    assert_eq!(pairing, PairingAttempt::NotAMonitor);
+}
+
+#[tokio::test]
+async fn a_connection_lost_while_the_prompt_is_up_is_not_taken_for_ip_remote_being_off() {
+    let monitor = FakeMonitor::start(Options::default()).await.unwrap();
+    monitor.hang_up();
+    let (_dir, deck) = deck();
+
+    let pairing = deck.pair_with(address_of(&monitor)).await;
+
+    assert_eq!(pairing, PairingAttempt::NoAnswer);
+}
+
+#[tokio::test]
+async fn pairing_at_a_typed_name_that_leads_nowhere_ends_with_no_answer() {
+    let (_dir, deck) = deck();
+
+    // A name under `.invalid` belongs to nobody, by RFC 2606.
+    let pairing = deck.pair_at(" monitor.invalid ").await;
+
+    assert_eq!(pairing, PairingAttempt::NoAnswer);
+}
+
+#[tokio::test]
+async fn pairing_again_with_a_monitor_that_ended_the_pairing_asks_it_where_it_was_last_reached() {
+    let monitor = FakeMonitor::start(named("Desk", "uuid:desk"))
+        .await
+        .unwrap();
+    let (_dir, deck) = deck();
+    deck.pair_with(address_of(&monitor)).await;
+    monitor.revoke_pairing();
+
+    let pairing = deck.pair_again("uuid:desk").await;
+
+    let listed = deck.monitors().unwrap();
+    assert_eq!(names(&listed), vec!["Desk"]);
+    assert_eq!(pairing, PairingAttempt::Paired(listed[0].clone()));
+    assert!(monitor.is_paired());
+}
+
+#[tokio::test]
+async fn pairing_again_with_a_monitor_that_was_forgotten_meanwhile_says_it_is_not_paired() {
+    let (_dir, deck) = deck();
+
+    let pairing = deck.pair_again("uuid:desk").await;
+
+    assert_eq!(
+        pairing,
+        PairingAttempt::Problem("this computer is not paired with that Monitor".to_owned())
+    );
 }
 
 #[tokio::test]
@@ -202,7 +252,7 @@ async fn pairing_at_something_typed_that_is_not_an_address_asks_nothing_of_the_n
 
     let pairing = deck.pair_at("http://192.168.1.50/").await;
 
-    assert_eq!(pairing, Pairing::NotAnAddress);
+    assert_eq!(pairing, PairingAttempt::NotAnAddress);
 }
 
 #[tokio::test]

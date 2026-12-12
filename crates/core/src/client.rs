@@ -42,7 +42,7 @@ impl Address {
         }
     }
 
-    /// The address somebody typed, on the standard ports: an IP address or a
+    /// The address somebody typed, on the standard ports: an IPv4 address or a
     /// host name, with or without space around it. `None` for anything else,
     /// such as nothing at all or a whole URL.
     pub fn typed(text: &str) -> Option<Self> {

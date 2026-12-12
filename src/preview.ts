@@ -8,7 +8,7 @@
  *
  * The Deck: `?window=deck`, which opens at the first Monitor. `&show=` takes
  * `add` for Add Monitor, `none` for no paired Monitor, and `forget`, `waiting`,
- * `ipRemoteOff`, `notApproved` for what follows a press there.
+ * `paired`, `ipRemoteOff`, `notApproved` for what follows a press there.
  *
  * `&in=tr` shows either in Turkish. This is not part of the app.
  */
@@ -16,9 +16,10 @@ import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { events } from "./bindings";
 import type {
   Card_Serialize as Card,
+  Address,
   Found,
   Monitor,
-  Pairing,
+  PairingAttempt,
   PanelShown_Serialize as PanelShown,
   Slider,
   State_Serialize as State,
@@ -43,20 +44,25 @@ let paired: Monitor[] =
         { id: "uuid:shelf", name: '27" ViewFinity S9 Shelf', model: "LS27C902PAUXUF", host: "192.168.1.51" },
       ];
 
-const found: Found[] = [
-  { ...paired[0], id: "uuid:desk", name: '27" ViewFinity S9 Desk', model: "LS27C902PAUXUF", host: "192.168.1.50" },
+const onTheNetwork: Monitor[] = [
+  { id: "uuid:desk", name: '27" ViewFinity S9 Desk', model: "LS27C902PAUXUF", host: "192.168.1.50" },
   { id: "uuid:new", name: '32" Smart Monitor M8', model: "LS32BM801UUXEN", host: "192.168.1.60" },
   { id: "uuid:tv", name: "Living Room TV", model: "QE55S95BATXXC", host: "192.168.1.70" },
-].map((monitor) => ({
-  ...monitor,
-  ipControlPort: 1516,
-  deviceInfoPort: 8001,
-  paired: paired.some((known) => known.id === monitor.id),
-  untested: !monitor.model.startsWith("LS"),
-}));
+];
+
+function found(): Found[] {
+  return onTheNetwork.map(({ id, name, model, host }) => ({
+    id,
+    name,
+    model,
+    address: { host, ipControlPort: 1516, deviceInfoPort: 8001 },
+    paired: paired.some((known) => known.id === id),
+    untested: !model.startsWith("LS"),
+  }));
+}
 
 /** How a Pairing ends here, and after how long. */
-async function pairing(monitor: Monitor): Promise<Pairing> {
+async function pairing(monitor: Monitor): Promise<PairingAttempt> {
   await after(show === "waiting" ? 600_000 : 400);
   if (show === "ipRemoteOff" || show === "notApproved") {
     return { is: show };
@@ -138,16 +144,20 @@ mockIPC(
         return paired;
       case "find_monitors":
         await after(300);
-        return found;
+        return found();
       case "pair_with": {
-        const { id, name, model, host } = said.found as Found;
-        return pairing({ id, name, model, host });
+        const { host } = said.address as Address;
+        const there = onTheNetwork.find((monitor) => monitor.host === host);
+        return there ? pairing(there) : { is: "noAnswer" };
       }
       case "pair_at": {
+        // Any host passes for a Monitor here. What an address is, is decided in Rust.
         const host = (said.typed as string).trim();
-        return /^[\w.-]+$/.test(host)
-          ? pairing({ id: `uuid:${host}`, name: "Monitor", model: "LS27C902PAUXUF", host })
-          : { is: "notAnAddress" };
+        return pairing({ id: `uuid:${host}`, name: "Monitor", model: "LS27C902PAUXUF", host });
+      }
+      case "pair_again": {
+        const known = paired.find((monitor) => monitor.id === said.monitorId);
+        return known ? pairing(known) : { is: "problem", reason: "this computer is not paired with that Monitor" };
       }
       case "forget":
         paired = paired.filter((known) => known.id !== said.monitorId);
@@ -204,12 +214,12 @@ setTimeout(() => {
     void events.panelShown.emit(shown());
     return;
   }
-  void events.deckOpened.emit({ page: show === null || show === "forget" ? "monitors" : "addMonitor" });
+  void events.deckOpened.emit({ page: { is: show === null || show === "forget" ? "asItWas" : "addMonitor" } });
   // What follows a press, for the pages that only show after one.
   setTimeout(() => {
     if (show === "forget") {
       press("Forget…", "Unut…");
-    } else if (show === "waiting" || show === "ipRemoteOff" || show === "notApproved") {
+    } else if (show === "waiting" || show === "paired" || show === "ipRemoteOff" || show === "notApproved") {
       press("Pair", "Eşleş");
     }
   }, 600);

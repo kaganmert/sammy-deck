@@ -6,7 +6,7 @@
 
 use std::time::Duration;
 
-use sammy_deck_core::{Address, PairedMonitor};
+use sammy_deck_core::PairedMonitor;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
@@ -19,13 +19,17 @@ pub const PAIRING_WAIT: Duration = Duration::from_secs(90);
 /// The Deck, as a command is handed it.
 type Deck<'a> = tauri::State<'a, sammy_deck_core::Deck>;
 
-/// A page of the Deck that can be asked for by name.
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, Type)]
-#[serde(rename_all = "camelCase")]
+/// A page of the Deck that can be asked for.
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+#[serde(tag = "is", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum Page {
-    /// The Monitors, at whichever one the Deck was last on.
-    Monitors,
+    /// Whichever page the Deck was last on.
+    AsItWas,
     AddMonitor,
+    /// The page of one paired Monitor.
+    Monitor {
+        monitor_id: String,
+    },
 }
 
 /// Sent to the Deck each time it is opened, with the page it is opened at.
@@ -55,19 +59,45 @@ impl From<PairedMonitor> for Monitor {
     }
 }
 
-/// Where a Monitor was found. The interface hands it back to pair with it.
+/// Where something answered. The interface hands it back to pair with it.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
+pub struct Address {
+    host: String,
+    ip_control_port: u16,
+    device_info_port: u16,
+}
+
+impl From<sammy_deck_core::Address> for Address {
+    fn from(address: sammy_deck_core::Address) -> Self {
+        Self {
+            host: address.host,
+            ip_control_port: address.ip_control_port,
+            device_info_port: address.device_info_port,
+        }
+    }
+}
+
+impl From<Address> for sammy_deck_core::Address {
+    fn from(address: Address) -> Self {
+        Self {
+            host: address.host,
+            ip_control_port: address.ip_control_port,
+            device_info_port: address.device_info_port,
+        }
+    }
+}
+
+/// Something found on the network that answers as a Monitor does.
+#[derive(Clone, Debug, Serialize, Type)]
 pub struct Found {
     id: String,
     name: String,
     model: String,
-    host: String,
-    ip_control_port: u16,
-    device_info_port: u16,
+    address: Address,
     /// Whether this computer is paired with it already.
     paired: bool,
-    /// Whether it is something SammyDeck has not been tried with: a TV.
+    /// Whether it is something SammyDeck has not been tried with: a Samsung TV.
     untested: bool,
 }
 
@@ -77,19 +107,17 @@ impl From<sammy_deck_core::Found> for Found {
             id: found.id,
             name: found.name,
             model: found.model,
-            host: found.address.host,
-            ip_control_port: found.address.ip_control_port,
-            device_info_port: found.address.device_info_port,
+            address: found.address.into(),
             paired: found.paired,
             untested: found.untested,
         }
     }
 }
 
-/// How an attempt at Pairing ended.
+/// How an attempt at a Pairing ended.
 #[derive(Clone, Debug, Serialize, Type)]
 #[serde(tag = "is", rename_all = "camelCase")]
-pub enum Pairing {
+pub enum PairingAttempt {
     Paired {
         monitor: Monitor,
     },
@@ -106,10 +134,10 @@ pub enum Pairing {
     },
 }
 
-impl From<sammy_deck_core::Pairing> for Pairing {
-    fn from(pairing: sammy_deck_core::Pairing) -> Self {
-        use sammy_deck_core::Pairing as Ended;
-        match pairing {
+impl From<sammy_deck_core::PairingAttempt> for PairingAttempt {
+    fn from(attempt: sammy_deck_core::PairingAttempt) -> Self {
+        use sammy_deck_core::PairingAttempt as Ended;
+        match attempt {
             Ended::Paired(monitor) => Self::Paired {
                 monitor: monitor.into(),
             },
@@ -179,22 +207,23 @@ pub async fn find_monitors(deck: Deck<'_>) -> Result<Vec<Found>, String> {
         .map_err(|problem| problem.to_string())
 }
 
-/// Pairs with a Monitor that was found, and waits for the prompt on it to be
-/// approved. Pairing again with a paired Monitor replaces the Pairing.
+/// Pairs with what was found at `address`, and waits for the prompt on it to
+/// be approved. Pairing again with a paired Monitor replaces the Pairing.
 #[tauri::command]
-pub async fn pair_with(deck: Deck<'_>, found: Found) -> Result<Pairing, ()> {
-    let address = Address {
-        host: found.host,
-        ip_control_port: found.ip_control_port,
-        device_info_port: found.device_info_port,
-    };
-    Ok(deck.pair_with(address).await.into())
+pub async fn pair_with(deck: Deck<'_>, address: Address) -> Result<PairingAttempt, ()> {
+    Ok(deck.pair_with(address.into()).await.into())
 }
 
 /// Pairs with the Monitor at an address that was typed in.
 #[tauri::command]
-pub async fn pair_at(deck: Deck<'_>, typed: String) -> Result<Pairing, ()> {
+pub async fn pair_at(deck: Deck<'_>, typed: String) -> Result<PairingAttempt, ()> {
     Ok(deck.pair_at(&typed).await.into())
+}
+
+/// Pairs again with a paired Monitor, where it was last reached.
+#[tauri::command]
+pub async fn pair_again(deck: Deck<'_>, monitor_id: String) -> Result<PairingAttempt, ()> {
+    Ok(deck.pair_again(&monitor_id).await.into())
 }
 
 /// Forgets the Pairing with a Monitor.

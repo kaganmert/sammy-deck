@@ -3,6 +3,7 @@ import { commands, events } from "@/bindings";
 import type { Card_Serialize as Card, PanelShown_Serialize as PanelShown } from "@/bindings";
 import { words } from "@/i18n";
 import { MonitorCard } from "./MonitorCard";
+import { PillButton } from "./PillButton";
 
 /** The Quick Panel: a card for each paired Monitor. */
 export function QuickPanel() {
@@ -71,13 +72,9 @@ function Content({ shown, show }: { shown: PanelShown | null; show: (card: Card)
     return (
       <Note>
         <span className="block font-semibold text-foreground">{words.noMonitors}</span>
-        <button
-          type="button"
-          className="mt-2 rounded-full bg-primary px-3 text-[12px] leading-6 font-medium text-white active:opacity-70"
-          onClick={() => void commands.openDeck("addMonitor")}
-        >
+        <PillButton standsOut className="mt-2" onClick={() => void commands.openDeck({ is: "addMonitor" })}>
           {words.addMonitor}
-        </button>
+        </PillButton>
       </Note>
     );
   }

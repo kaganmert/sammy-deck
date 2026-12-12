@@ -315,6 +315,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             deck::find_monitors,
             deck::pair_with,
             deck::pair_at,
+            deck::pair_again,
             deck::forget
         ])
         .events(collect_events![PanelShown, deck::DeckOpened])
@@ -353,7 +354,7 @@ fn add_icon(app: &AppHandle) -> tauri::Result<()> {
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| {
             if event.id() == OPEN_DECK {
-                deck::open(app, deck::Page::Monitors);
+                deck::open(app, deck::Page::AsItWas);
             } else if event.id() == QUIT {
                 app.exit(0);
             }

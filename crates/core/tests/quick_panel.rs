@@ -439,6 +439,25 @@ async fn next(shown: &mut UnboundedReceiver<Vec<Card>>) -> Vec<Card> {
         .expect("the panel was closed")
 }
 
+/// The first thing the panel shows that `is_it` holds for. Gives up after a
+/// while, so that a panel that never shows it fails the test.
+async fn next_that(
+    shown: &mut UnboundedReceiver<Vec<Card>>,
+    is_it: impl Fn(&[Card]) -> bool,
+) -> Vec<Card> {
+    let looking = async {
+        loop {
+            let cards = next(shown).await;
+            if is_it(&cards) {
+                return cards;
+            }
+        }
+    };
+    tokio::time::timeout(WAIT * 4, looking)
+        .await
+        .expect("the panel never showed what was waited for")
+}
+
 /// What the panel shows once the first Monitor in it has answered.
 async fn next_answered(shown: &mut UnboundedReceiver<Vec<Card>>) -> Vec<Card> {
     let mut cards = next(shown).await;
@@ -568,15 +587,12 @@ async fn an_open_panel_gains_a_card_when_a_monitor_is_paired_and_loses_it_when_i
     let (open, mut shown) = opened(&panel);
     let before = next_answered(&mut shown).await;
     pair(&decks_store, &shelf).await;
-    let mut with_shelf = next(&mut shown).await;
-    while with_shelf.len() < 2 || with_shelf[1].state == State::Asking {
-        with_shelf = next(&mut shown).await;
-    }
+    let with_shelf = next_that(&mut shown, |cards| {
+        cards.len() == 2 && cards[1].state != State::Asking
+    })
+    .await;
     decks_store.forget("uuid:shelf").unwrap();
-    let mut without_shelf = next(&mut shown).await;
-    while without_shelf.len() > 1 {
-        without_shelf = next(&mut shown).await;
-    }
+    let without_shelf = next_that(&mut shown, |cards| cards.len() == 1).await;
     panel.close();
     open.await.unwrap();
 

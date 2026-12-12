@@ -169,12 +169,12 @@ Right-click the icon in the menu bar and choose Open Deck. Add Monitor lists the
 
 Click the icon in the menu bar. Dragging a slider changes the fake monitor, and `sammy brightness 10` in the other terminal shows up in the open panel within a few seconds. `sammy power off` there makes the card say Off; stopping the fake monitor makes it say Unreachable.
 
-To work on how the Quick Panel looks without the app at all, run `pnpm dev` and open `http://localhost:1420/preview.html` in a browser. A stand-in answers for the Rust side. `?show=off`, `unreachable`, `ended`, `problem`, `partly`, `greyed`, `asking`, `none` and `unreadable` show the panel's other states. `?window=deck` shows the Deck, and there `&show=add`, `none`, `forget`, `waiting`, `ipRemoteOff` and `notApproved` show its other pages. `&in=tr` shows either in Turkish.
+To work on how the Quick Panel looks without the app at all, run `pnpm dev` and open `http://localhost:1420/preview.html` in a browser. A stand-in answers for the Rust side. `?show=off`, `unreachable`, `ended`, `problem`, `partly`, `greyed`, `asking`, `none` and `unreadable` show the panel's other states. `?window=deck` shows the Deck, and there `&show=add`, `none`, `forget`, `waiting`, `paired`, `ipRemoteOff` and `notApproved` show its other pages. `&in=tr` shows either in Turkish.
 
 ## Adding a command
 
 1. Put the logic in `crates/core`, with tests.
-2. Add a `#[tauri::command]` function in `src-tauri/src/lib.rs` that calls it, and list it in `collect_commands![...]`.
+2. Add a `#[tauri::command]` function in `src-tauri/src` that calls it (in `lib.rs`, or in the module of the window it belongs to), and list it in `collect_commands![...]` in `lib.rs`.
 3. Run `pnpm bindings`, then call it from the frontend as `commands.yourCommand(...)`.
 
 ## Builds

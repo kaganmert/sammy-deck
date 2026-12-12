@@ -3,14 +3,33 @@ import { commands } from "@/bindings";
 import type { Monitor } from "@/bindings";
 import { words } from "@/i18n";
 import { Button } from "./Button";
+import type { Pair } from "./Deck";
 
-/** What a paired Monitor is, and the way to forget it. */
-export function MonitorPage({ monitor, onForgotten }: { monitor: Monitor; onForgotten: () => void }) {
+/** What a paired Monitor is, and the ways to pair with it again and to forget it. */
+export function MonitorPage({
+  monitor,
+  busy,
+  pair,
+  reread,
+  onForgotten,
+}: {
+  monitor: Monitor;
+  /** Whether a Pairing is waiting to be approved. */
+  busy: boolean;
+  pair: Pair;
+  /** Reads the paired Monitors again. */
+  reread: () => void;
+  onForgotten: () => void;
+}) {
   const [asking, setAsking] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
 
   function forget() {
-    commands.forget(monitor.id).then(onForgotten, (problem) => setProblem(String(problem)));
+    commands.forget(monitor.id).then(onForgotten, (problem) => {
+      setProblem(String(problem));
+      // Part of it may be gone all the same.
+      reread();
+    });
   }
 
   return (
@@ -31,13 +50,20 @@ export function MonitorPage({ monitor, onForgotten }: { monitor: Monitor; onForg
             <p className="mt-1 text-muted-foreground">{words.forgetWhy}</p>
             <div className="mt-3 flex gap-2">
               <Button onClick={() => setAsking(false)}>{words.cancel}</Button>
-              <Button standsOut onClick={forget}>
+              <Button standsOut disabled={busy} onClick={forget}>
                 {words.forget}
               </Button>
             </div>
           </div>
         ) : (
-          <Button onClick={() => setAsking(true)}>{words.forget}…</Button>
+          <div className="flex gap-2">
+            <Button disabled={busy} onClick={() => pair(monitor.name, commands.pairAgain(monitor.id))}>
+              {words.pairAgain}
+            </Button>
+            <Button disabled={busy} onClick={() => setAsking(true)}>
+              {words.forget}…
+            </Button>
+          </div>
         )}
         {problem && <p className="mt-2 text-muted-foreground select-text">{problem}</p>}
       </div>

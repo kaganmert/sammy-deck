@@ -37,12 +37,14 @@ export const commands = {
 	/** The Monitors that answer on the local network, by name. */
 	findMonitors: (options?: InvokeOptions) => __TAURI_INVOKE<Found[]>("find_monitors", undefined, options),
 	/**
-	 * Pairs with a Monitor that was found, and waits for the prompt on it to be
-	 * approved. Pairing again with a paired Monitor replaces the Pairing.
+	 * Pairs with what was found at `address`, and waits for the prompt on it to
+	 * be approved. Pairing again with a paired Monitor replaces the Pairing.
 	 */
-	pairWith: (found: Found, options?: InvokeOptions) => __TAURI_INVOKE<Pairing>("pair_with", { found }, options),
+	pairWith: (address: Address, options?: InvokeOptions) => __TAURI_INVOKE<PairingAttempt>("pair_with", { address }, options),
 	/** Pairs with the Monitor at an address that was typed in. */
-	pairAt: (typed: string, options?: InvokeOptions) => __TAURI_INVOKE<Pairing>("pair_at", { typed }, options),
+	pairAt: (typed: string, options?: InvokeOptions) => __TAURI_INVOKE<PairingAttempt>("pair_at", { typed }, options),
+	/** Pairs again with a paired Monitor, where it was last reached. */
+	pairAgain: (monitorId: string, options?: InvokeOptions) => __TAURI_INVOKE<PairingAttempt>("pair_again", { monitorId }, options),
 	/** Forgets the Pairing with a Monitor. */
 	forget: (monitorId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("forget", { monitorId }, options),
 };
@@ -90,6 +92,13 @@ export const tauriEvents = {
 };
 
 /* Types */
+/**  Where something answered. The interface hands it back to pair with it. */
+export type Address = {
+	host: string,
+	ipControlPort: number,
+	deviceInfoPort: number,
+};
+
 /**  What the Quick Panel shows for one Monitor. */
 export type Card = Card_Serialize | Card_Deserialize;
 
@@ -136,17 +145,15 @@ export type DeckOpened = {
 	page: Page,
 };
 
-/**  Where a Monitor was found. The interface hands it back to pair with it. */
+/**  Something found on the network that answers as a Monitor does. */
 export type Found = {
 	id: string,
 	name: string,
 	model: string,
-	host: string,
-	ipControlPort: number,
-	deviceInfoPort: number,
+	address: Address,
 	/**  Whether this computer is paired with it already. */
 	paired: boolean,
-	/**  Whether it is something SammyDeck has not been tried with: a TV. */
+	/**  Whether it is something SammyDeck has not been tried with: a Samsung TV. */
 	untested: boolean,
 };
 
@@ -178,13 +185,15 @@ export type Monitor = {
 	host: string,
 };
 
-/**  A page of the Deck that can be asked for by name. */
+/**  A page of the Deck that can be asked for. */
 export type Page = 
-/**  The Monitors, at whichever one the Deck was last on. */
-"monitors" | "addMonitor";
+/**  Whichever page the Deck was last on. */
+{ is: "asItWas" } | { is: "addMonitor" } | 
+/**  The page of one paired Monitor. */
+{ is: "monitor"; monitorId: string };
 
-/**  How an attempt at Pairing ended. */
-export type Pairing = { is: "paired"; monitor: Monitor } | 
+/**  How an attempt at a Pairing ended. */
+export type PairingAttempt = { is: "paired"; monitor: Monitor } | 
 /**  Nobody approved the prompt on the Monitor, or somebody declined it. */
 { is: "notApproved" } | { is: "ipRemoteOff" } | 
 /**  Nothing answered at the address. */

@@ -1,21 +1,32 @@
 import { useEffect, useState } from "react";
 import { commands, events } from "@/bindings";
-import type { Monitor } from "@/bindings";
+import type { Monitor, PairingAttempt } from "@/bindings";
 import { words } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { AddMonitor } from "./AddMonitor";
 import { MonitorPage } from "./MonitorPage";
+import { HowItEnded } from "./HowItEnded";
 
 /** The page that is asked for: a Monitor's, by its id, or Add Monitor. */
 type Asked = { monitorId: string } | "addMonitor" | null;
+
+/** Starts a Pairing with the Monitor of that name, and shows how it goes. */
+export type Pair = (name: string, attempt: Promise<PairingAttempt>) => void;
 
 /** The Deck: the paired Monitors and Add Monitor in a sidebar, and the page of the one chosen. */
 export function Deck() {
   const [monitors, setMonitors] = useState<Monitor[]>([]);
   const [problem, setProblem] = useState<string | null>(null);
   const [asked, setAsked] = useState<Asked>(null);
+  // The window is there from the start and hidden. Nothing is looked for on
+  // the network before somebody has opened it.
+  const [opened, setOpened] = useState(false);
   // Counts the times the Deck was opened, so that Add Monitor searches again each time.
   const [openings, setOpenings] = useState(0);
+  // One Pairing at a time, whichever page it was started from and whichever
+  // page is shown when it ends: the name of the Monitor whose prompt is up.
+  const [pairingWith, setPairingWith] = useState<string | null>(null);
+  const [ended, setEnded] = useState<PairingAttempt | null>(null);
 
   function readMonitors() {
     return commands.pairedMonitors().then(
@@ -31,13 +42,20 @@ export function Deck() {
     void readMonitors();
     const listening = events.deckOpened.listen((event) => {
       void readMonitors();
+      setOpened(true);
       setOpenings((openings) => openings + 1);
-      if (event.payload.page === "addMonitor") {
+      const page = event.payload.page;
+      if (page.is === "addMonitor") {
         setAsked("addMonitor");
+      } else if (page.is === "monitor") {
+        setAsked({ monitorId: page.monitorId });
       }
     });
     // Pairings change outside the Deck too: `sammy pair` makes and forgets them.
-    const reread = () => void readMonitors();
+    function reread() {
+      setOpened(true);
+      void readMonitors();
+    }
     window.addEventListener("focus", reread);
     return () => {
       window.removeEventListener("focus", reread);
@@ -45,25 +63,45 @@ export function Deck() {
     };
   }, []);
 
+  const pair: Pair = (name, attempt) => {
+    setPairingWith(name);
+    setEnded(null);
+    attempt
+      .then(
+        async (attempt) => {
+          if (attempt.is === "paired") {
+            await readMonitors();
+            setAsked({ monitorId: attempt.monitor.id });
+          }
+          setEnded(attempt);
+        },
+        (problem) => setEnded({ is: "problem", reason: String(problem) }),
+      )
+      .finally(() => setPairingWith(null));
+  };
+
+  function go(asked: Asked) {
+    setAsked(asked);
+    // What the last Pairing came to has been read by now.
+    setEnded(null);
+  }
+
   // A Monitor that was asked for and is no longer paired gives way to the
   // first one, and with none paired there is only Add Monitor.
   const monitor =
     asked === "addMonitor" ? null : (monitors.find((monitor) => monitor.id === asked?.monitorId) ?? monitors[0] ?? null);
+  const busy = pairingWith !== null;
 
   return (
     <div className="flex h-screen font-sans text-[13px] leading-5 text-foreground">
       <nav className="flex w-52 shrink-0 flex-col gap-0.5 overflow-y-auto border-r border-ring bg-muted/40 p-2">
         <h2 className="px-2 pt-1 pb-1 text-[11px] font-semibold text-muted-foreground">{words.monitors}</h2>
         {monitors.map((listed) => (
-          <SidebarItem
-            key={listed.id}
-            chosen={listed.id === monitor?.id}
-            onClick={() => setAsked({ monitorId: listed.id })}
-          >
+          <SidebarItem key={listed.id} chosen={listed.id === monitor?.id} onClick={() => go({ monitorId: listed.id })}>
             {listed.name}
           </SidebarItem>
         ))}
-        <SidebarItem chosen={monitor === null} onClick={() => setAsked("addMonitor")}>
+        <SidebarItem chosen={monitor === null} onClick={() => go("addMonitor")}>
           + {words.addMonitor}
         </SidebarItem>
       </nav>
@@ -74,24 +112,32 @@ export function Deck() {
             {words.pairingsUnreadable} <span className="select-text">{problem}</span>
           </p>
         )}
-        {monitor ? (
-          <MonitorPage
-            key={monitor.id}
-            monitor={monitor}
-            onForgotten={() => {
-              setAsked(null);
-              void readMonitors();
-            }}
-          />
-        ) : (
-          <AddMonitor
-            key={openings}
-            onPaired={(paired) => {
-              setAsked({ monitorId: paired.id });
-              void readMonitors();
-            }}
-          />
+        {pairingWith !== null && (
+          <p role="status" className="mb-4 max-w-xl rounded-lg bg-primary/15 p-3">
+            {words.approveOn(pairingWith)}
+          </p>
         )}
+        {ended && (
+          <div role={ended.is === "paired" ? "status" : "alert"} className="mb-4 max-w-xl rounded-lg bg-muted/60 p-3">
+            <HowItEnded attempt={ended} />
+          </div>
+        )}
+        {opened &&
+          (monitor ? (
+            <MonitorPage
+              key={monitor.id}
+              monitor={monitor}
+              busy={busy}
+              pair={pair}
+              reread={() => void readMonitors()}
+              onForgotten={() => {
+                go(null);
+                void readMonitors();
+              }}
+            />
+          ) : (
+            <AddMonitor key={openings} busy={busy} pair={pair} />
+          ))}
       </main>
     </div>
   );

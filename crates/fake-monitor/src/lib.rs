@@ -54,7 +54,7 @@ use mdns_sd::{IfKind, ServiceDaemon, ServiceInfo};
 use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
 use serde_json::{Map, Value, json};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpSocket};
 use tokio::task::{JoinHandle, JoinSet};
 use tokio_rustls::TlsAcceptor;
 
@@ -294,6 +294,8 @@ struct Inner {
     answering_time: Duration,
     /// Methods the monitor has and refuses for now.
     refusing: Vec<String>,
+    /// Whether requests are taken and left unanswered.
+    hanging_up: bool,
 }
 
 type Shared = Arc<Mutex<Inner>>;
@@ -335,6 +337,7 @@ impl FakeMonitor {
             written: Vec::new(),
             answering_time: Duration::ZERO,
             refusing: Vec::new(),
+            hanging_up: false,
         }));
         let listening =
             Listening::start(&inner, &certificate, ip_control_port, device_info_port).await?;
@@ -431,6 +434,13 @@ impl FakeMonitor {
         self.lock().refusing.push(method.to_owned());
     }
 
+    /// Makes the monitor take each IP Control request from now on and close the
+    /// connection without an answer, as a monitor that loses power or the
+    /// network does to a request it was still holding.
+    pub fn hang_up(&self) {
+        self.lock().hanging_up = true;
+    }
+
     /// Makes the monitor stop honouring the access token it handed out.
     pub fn revoke_pairing(&self) {
         self.lock().token = None;
@@ -494,11 +504,16 @@ impl Listening {
         ip_control_port: u16,
         device_info_port: u16,
     ) -> io::Result<Self> {
-        let ip_control = TcpListener::bind((Ipv4Addr::LOCALHOST, ip_control_port)).await?;
-        let device_info = TcpListener::bind((Ipv4Addr::LOCALHOST, device_info_port)).await?;
-        let ip_control_port = ip_control.local_addr()?.port();
-        let device_info_port = device_info.local_addr()?.port();
         let options = lock(inner).options.clone();
+        // Bound either way, so that the port stays this monitor's. With IP
+        // Remote off nothing listens on it, and a connection is refused.
+        let ip_control = TcpSocket::new_v4()?;
+        #[cfg(not(windows))]
+        ip_control.set_reuseaddr(true)?;
+        ip_control.bind((Ipv4Addr::LOCALHOST, ip_control_port).into())?;
+        let ip_control_port = ip_control.local_addr()?.port();
+        let device_info = TcpListener::bind((Ipv4Addr::LOCALHOST, device_info_port)).await?;
+        let device_info_port = device_info.local_addr()?.port();
         let announcement = options
             .mdns_port
             .map(|mdns_port| announce(&options, mdns_port, ip_control_port, device_info_port))
@@ -506,14 +521,16 @@ impl Listening {
 
         let ip_control_server = if options.ip_remote {
             tokio::spawn(serve_ip_control(
-                ip_control,
+                ip_control.listen(1024)?,
                 certificate.0.clone(),
                 inner.clone(),
             ))
         } else {
-            // The port is the monitor's still, and closed.
-            drop(ip_control);
-            tokio::spawn(async {})
+            tokio::spawn(async move {
+                // Held, and never listened on, until the monitor stops.
+                let _held = ip_control;
+                std::future::pending::<()>().await;
+            })
         };
         let device_info_app = Router::new()
             .route("/api/v2/", get(device_info_request))
@@ -710,6 +727,9 @@ async fn serve_connection<S: AsyncRead + AsyncWrite + Unpin>(connection: &mut S,
             let _ = connection.write_all(BAD_REQUEST).await;
             return;
         };
+        if lock(inner).hanging_up {
+            return;
+        }
         let answering_time = lock(inner).answering_time;
         tokio::time::sleep(answering_time).await;
         let reply = answer(&mut lock(inner), body).to_string();

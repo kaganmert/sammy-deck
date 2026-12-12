@@ -10,7 +10,8 @@ use crate::discovery::DiscoveredMonitor;
 use crate::error::{Error, Result};
 use crate::store::{PairedMonitor, PairingStore};
 
-/// A Monitor found on the network, as Add Monitor lists it.
+/// Something found on the network that answers as a Monitor does, as Add
+/// Monitor lists it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Found {
     /// The Monitor's own id.
@@ -41,9 +42,9 @@ impl From<DiscoveredMonitor> for Found {
     }
 }
 
-/// How an attempt at Pairing ended.
+/// How an attempt at a Pairing ended.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Pairing {
+pub enum PairingAttempt {
     /// The prompt was approved, and the Monitor is one of the paired ones now.
     Paired(PairedMonitor),
     /// Nobody approved the prompt on the Monitor in time, or somebody declined it.
@@ -60,7 +61,7 @@ pub enum Pairing {
     Problem(String),
 }
 
-impl From<Result<PairedMonitor>> for Pairing {
+impl From<Result<PairedMonitor>> for PairingAttempt {
     fn from(outcome: Result<PairedMonitor>) -> Self {
         match outcome {
             Ok(monitor) => Self::Paired(monitor),
@@ -101,15 +102,30 @@ impl Deck {
     /// Pairs with the Monitor at `address`, which shows a prompt that somebody
     /// approves with its remote. Pairing with a paired Monitor replaces the
     /// Pairing.
-    pub async fn pair_with(&self, address: Address) -> Pairing {
+    pub async fn pair_with(&self, address: Address) -> PairingAttempt {
         self.store.pair(address, self.wait).await.into()
     }
 
     /// Pairs with the Monitor at an address somebody typed.
-    pub async fn pair_at(&self, typed: &str) -> Pairing {
+    pub async fn pair_at(&self, typed: &str) -> PairingAttempt {
         match Address::typed(typed) {
             Some(address) => self.pair_with(address).await,
-            None => Pairing::NotAnAddress,
+            None => PairingAttempt::NotAnAddress,
+        }
+    }
+
+    /// Pairs again with a paired Monitor, where it was last reached. For a
+    /// Monitor that ended the Pairing: it need not be found on the network anew.
+    pub async fn pair_again(&self, monitor_id: &str) -> PairingAttempt {
+        let known = self.store.monitors().and_then(|monitors| {
+            monitors
+                .into_iter()
+                .find(|monitor| monitor.id == monitor_id)
+                .ok_or(Error::NotPaired)
+        });
+        match known {
+            Ok(monitor) => self.pair_with(monitor.address).await,
+            Err(problem) => Err(problem).into(),
         }
     }
 

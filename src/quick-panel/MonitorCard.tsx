@@ -5,6 +5,7 @@ import { MutedIcon, PowerIcon, SoundIcon } from "@/components/ui/icons";
 import { Slider } from "@/components/ui/slider";
 import { words } from "@/i18n";
 import { cn } from "@/lib/utils";
+import { PillButton } from "./PillButton";
 
 /** What a card is told to show after something on it was changed. */
 type Show = (card: Card) => void;
@@ -100,7 +101,9 @@ export function MonitorCard({ card, show }: { card: Card; show: Show }) {
       {state.is === "pairingEnded" && (
         <div className="mt-1 flex items-center justify-between gap-2">
           <Line>{words.pairingEnded}</Line>
-          <PillButton onClick={() => void commands.openDeck("addMonitor")}>{words.pairAgain}</PillButton>
+          <PillButton onClick={() => void commands.openDeck({ is: "monitor", monitorId: card.monitorId })}>
+            {words.pairAgain}
+          </PillButton>
         </div>
       )}
 
@@ -113,17 +116,6 @@ export function MonitorCard({ card, show }: { card: Card; show: Show }) {
 
       {failed && <Line>{words.notChanged}</Line>}
     </section>
-  );
-}
-
-/** The one thing to press on a card that has no controls. */
-function PillButton(props: React.ComponentProps<"button">) {
-  return (
-    <button
-      type="button"
-      className="shrink-0 rounded-full bg-muted px-3 text-[12px] leading-6 font-medium text-foreground active:opacity-70 disabled:opacity-50"
-      {...props}
-    />
   );
 }
 
