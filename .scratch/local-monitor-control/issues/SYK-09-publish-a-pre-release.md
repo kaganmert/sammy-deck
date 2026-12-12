@@ -28,7 +28,7 @@ Not in this issue: updating from inside the app, the Windows installer, signing 
 What is here:
 
 - `.github/workflows/release.yml`: on a pushed tag `v*`, builds the universal macOS app with the same steps as the macOS build in CI, and has `tauri-action` make a GitHub release for the tag and attach the `.dmg`.
-- `.github/scripts/release-tag.sh`: refuses a tag that is not `v` and the version in `Cargo.toml`, and says whether the version is a pre-release, which the workflow hands on as the release's mark.
+- `.github/scripts/check-release-tag.sh`: refuses a tag that is not `v` and the version in `Cargo.toml`, and says whether the version is a pre-release, which the workflow hands on as the release's mark.
 - The version is `0.1.0-alpha.1`, in one place: `[workspace.package]` in `Cargo.toml`. `tauri.conf.json` and `package.json` no longer hold one of their own.
 - The README has Install (where to download, how to open an unsigned app, what that costs, what does not work yet) and Releasing.
 
@@ -46,10 +46,14 @@ Decisions worth knowing about:
 - **The app is called SammyDeck** (`productName`), so the file is `SammyDeck.app`. The program inside is still `sammy-deck`. Nothing stored goes by either name.
 - **macOS 13 is the oldest the app says it runs on**, as the spec does.
 - **`NSLocalNetworkUsageDescription`**: macOS asks before an app reaches the local network, and shows this as the reason.
-- **Windows in CI builds the setup program only.** An `.msi` cannot carry `0.1.0-alpha.1`: the part after the hyphen has to be a number. Which Windows installer there is to be is milestone 4's question.
-- **The release is published at once, not as a draft**, and without the files the in-app update would need, which is not there yet.
-- The workflow does not run the tests again. The tag is put on a commit of `main`, where CI ran them.
+- **On Windows only the setup program is built** (`src-tauri/tauri.windows.conf.json`). An `.msi` cannot carry `0.1.0-alpha.1`: the part after the hyphen has to be a number. Which Windows installer there is to be is milestone 4's question.
+- **The release is a draft until the app is attached to it**, and is published by the workflow's last step, so a build or an upload that fails leaves nothing public. It is made without the files the in-app update would need, which is not there yet.
+- **The tag has to be on a commit of `main`**, which the workflow checks. It does not run the tests again: CI ran them there.
 
-Not known, and only a release will tell: whether the workflow passes at its first run (the build step is CI's; making the release and attaching to it is new); what macOS says, in which words, when the downloaded app is first opened, and whether Open Anyway is where the README says on the user's macOS; whether the permission to reach the local network is asked for and kept by an app signed ad hoc, also across an update; the Intel half of the universal app; whether the Windows setup program builds with this version (the pull request's CI will say).
+Found in review and fixed: `pnpm tauri build` on a Windows machine would have failed at the `.msi`, since only CI was told to leave it out (it is in the configuration now); a release was public before anything was attached to it; a tag on any commit would have published; the README called the builds unsigned next to saying they are signed ad hoc, said the app was tried on a model it had only been run against by its developer, said every macOS asks before the local network is reached, and said the Keychain asks where it does not, on the build that stored the token; the script's name said it tags; a cache of the build that a tag can never be served from.
+
+Known and left: `tauri-action` attaches the app as a `.tar.gz` next to the `.dmg`; the README names the `.dmg`. The README's Install speaks of a release from the moment this is merged, which is before the tag is pushed.
+
+Not known, and only a release will tell: whether the workflow passes at its first run (the build step is CI's; making the release as a draft, attaching to it and publishing it are new); what macOS says, in which words, when the downloaded app is first opened, and whether Open Anyway is where the README says on the user's macOS; whether the permission to reach the local network is asked for and kept by an app signed ad hoc, also across an update; the Intel half of the universal app; whether the Windows setup program builds with this version (the pull request's CI will say).
 
 Not verified: everything the last criterion asks for. Downloading the release, opening it on a Mac and controlling a real Monitor with it is the user's to do.

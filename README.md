@@ -14,18 +14,18 @@ The desktop app has its first pieces. An icon in the macOS menu bar opens the Qu
 
 ## Install
 
-There is a build for macOS 13 or later, for Apple silicon and Intel, on the [releases page](https://github.com/kaganmert/sammy-deck/releases). It is a pre-release: early, and tried on one model of monitor. There is no Windows build to download yet.
+There is a build for macOS 13 or later, for Apple silicon and Intel, on the [releases page](https://github.com/kaganmert/sammy-deck/releases). It is a pre-release: early, and one model of monitor, a ViewFinity S9, is all it has been run against. There is no Windows build to download yet.
 
 1. Download the `.dmg` of the newest release, open it, and drag SammyDeck to Applications.
 2. Open SammyDeck. macOS refuses the first time, because the app is not signed with an Apple Developer ID. Open **System Settings > Privacy & Security**, scroll down to Security, and click **Open Anyway** next to SammyDeck. On macOS 13 and 14 a right click on the app and **Open** does the same. Or take the mark macOS put on the download off it in a terminal: `xattr -dr com.apple.quarantine /Applications/SammyDeck.app`.
 3. On the monitor, turn on **IP Remote**: Settings > All Settings > Connection > Network > Expert Settings > IP Remote. On some firmware it is under Settings > General > Network > Expert Settings.
 4. SammyDeck is an icon in the menu bar, with no Dock icon. With no monitor paired yet its window, the Deck, opens at Add Monitor: pick your monitor and approve the prompt on it with its remote. After that, a click on the icon opens the Quick Panel.
 
-macOS asks whether SammyDeck may find devices on your local network. It has to: that is the only way it reaches a monitor.
+From macOS 15 on, macOS asks whether SammyDeck may find devices on your local network. It has to: that is the only way it reaches a monitor.
 
 What an unsigned app costs you:
 
-- **The Keychain asks again after every update.** SammyDeck keeps each monitor's access token in your Keychain. macOS asks for your password when SammyDeck reads one, once for each paired monitor, and Always Allow lasts until the next update, since to the Keychain every unsigned build is a different app.
+- **The Keychain asks again after every update.** SammyDeck keeps each monitor's access token in your Keychain. To the Keychain every unsigned build is a different app, so macOS asks for your password when a build reads a token that another one stored: once for each paired monitor after every update, and Always Allow lasts until the next one. The same happens between the app and `sammy`, when one reads a token the other stored.
 - **Updates are by hand.** Download the new `.dmg` and replace the app. Switch launch at login off before you move or delete the app.
 
 What does not work yet:
@@ -38,7 +38,7 @@ What does not work yet:
 
 ## The `sammy` command
 
-On the monitor, turn on **IP Remote** first: Settings > All Settings > Connection > Network > Expert Settings > IP Remote. On some firmware it is under Settings > General > Network > Expert Settings.
+On the monitor, turn on **IP Remote** first, as under Install above.
 
 ```sh
 cargo build -p sammy-deck-cli        # builds target/debug/sammy
@@ -205,7 +205,7 @@ To work on how the Quick Panel looks without the app at all, run `pnpm dev` and 
 
 ## Builds
 
-Windows installers cannot be built on macOS. CI (`.github/workflows/ci.yml`) builds a universal macOS bundle and a Windows x64 installer on every push and attaches them to the workflow run. They are unsigned. CI also runs the tests of everything that talks to a monitor on Windows.
+Windows installers cannot be built on macOS. CI (`.github/workflows/ci.yml`) builds a universal macOS bundle and a Windows x64 installer on every push and attaches them to the workflow run. No certificate signs them; the macOS app is signed ad hoc. CI also runs the tests of everything that talks to a monitor on Windows.
 
 ### Releasing
 
@@ -214,4 +214,6 @@ The version is in one place, `version` under `[workspace.package]` in `Cargo.tom
 1. Set the version there, run `cargo check` so that `Cargo.lock` follows, and merge that.
 2. Tag the commit it ended up in with `v` and the version, and push the tag: `git tag v0.1.0-alpha.1 && git push origin v0.1.0-alpha.1`.
 
-`.github/workflows/release.yml` then builds the universal macOS app and publishes it as a GitHub release for the tag, marked as a pre-release when the version has a pre-release part (`-alpha.1`). It refuses a tag that is not the version in `Cargo.toml` (`.github/scripts/release-tag.sh`). The app is signed ad hoc, which is what lets macOS open it at all on Apple silicon; it is not signed with a Developer ID or notarized.
+`.github/workflows/release.yml` then builds the universal macOS app and publishes it as a GitHub release for the tag, marked as a pre-release when the version has a pre-release part (`-alpha.1`). It refuses a tag that is not on a commit of `main`, and one that is not the version in `Cargo.toml` (`.github/scripts/check-release-tag.sh`). The release stays a draft until the app is attached to it. The app is signed ad hoc, which is what lets macOS open it at all on Apple silicon; it is not signed with a Developer ID or notarized.
+
+On Windows only the setup program is built (`src-tauri/tauri.windows.conf.json`): an `.msi` cannot carry a version whose pre-release part is not a number.
