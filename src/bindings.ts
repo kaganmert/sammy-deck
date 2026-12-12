@@ -12,6 +12,8 @@ export const commands = {
 	 * place before it was sent.
 	 */
 	slideBrightness: (monitorId: string, position: number, options?: InvokeOptions) => __TAURI_INVOKE<Level | null>("slide_brightness", { monitorId, position }, options),
+	/** The language the interface is in. */
+	language: (options?: InvokeOptions) => __TAURI_INVOKE<Language>("language", undefined, options),
 	/** Closes the Quick Panel. */
 	closePanel: (options?: InvokeOptions) => __TAURI_INVOKE<void>("close_panel", undefined, options),
 	/** Makes the Quick Panel's window as tall as its content, in logical pixels. */
@@ -69,6 +71,8 @@ export type Card_Deserialize = {
 	name: string,
 	/**  Nothing if the Monitor did not say. */
 	brightness?: Level | null,
+	/**  Whether the Monitor is being asked for the first time. */
+	asking: boolean,
 };
 
 /**  What the Quick Panel shows for one Monitor. */
@@ -77,7 +81,12 @@ export type Card_Serialize = {
 	name: string,
 	/**  Nothing if the Monitor did not say. */
 	brightness: Level | null,
+	/**  Whether the Monitor is being asked for the first time. */
+	asking: boolean,
 };
+
+/**  The languages the interface is in. */
+export type Language = "en" | "tr";
 
 /**  Where a range stands, with the two ends of its scale. */
 export type Level = {

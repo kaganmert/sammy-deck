@@ -2,9 +2,12 @@
  * The interface's words, in English and Turkish. The names of Capabilities are
  * the ones the Monitor's English menu uses and are not translated.
  */
+import type { Language } from "@/bindings";
+
 const english = {
   brightness: "Brightness",
   asking: "Asking the Monitors…",
+  askingThisOne: "Asking…",
   noMonitors: "No Monitor is paired yet.",
   pairFromTerminal: "Pair with one from a terminal:",
   noAnswer: "No answer",
@@ -15,6 +18,7 @@ const english = {
 const turkish: typeof english = {
   brightness: "Brightness",
   asking: "Monitörlere soruluyor…",
+  askingThisOne: "Soruluyor…",
   noMonitors: "Henüz eşleşmiş bir monitör yok.",
   pairFromTerminal: "Terminalden biriyle eşleş:",
   noAnswer: "Cevap yok",
@@ -22,10 +26,15 @@ const turkish: typeof english = {
   pairingsUnreadable: "Eşleşmeler okunamadı.",
 };
 
-const followsTurkish = navigator.language.toLowerCase().startsWith("tr");
+/** The interface's words in the language it is in. English until told otherwise. */
+export let words = english;
 
-/** The language the interface is in: the operating system's, if it is one of the two. */
-export const language = followsTurkish ? "tr" : "en";
-
-/** The interface's words in that language. */
-export const words = followsTurkish ? turkish : english;
+/**
+ * Puts the interface in `language`. The Rust side says which: it is the one
+ * that knows the operating system's language, and the menu it draws must agree
+ * with the interface.
+ */
+export function speak(language: Language) {
+  words = language === "tr" ? turkish : english;
+  document.documentElement.lang = language;
+}

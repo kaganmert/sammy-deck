@@ -36,6 +36,29 @@ pub struct Card {
     name: String,
     /// Nothing if the Monitor did not say.
     brightness: Option<Level>,
+    /// Whether the Monitor is being asked for the first time.
+    asking: bool,
+}
+
+/// The languages the interface is in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Type)]
+pub enum Language {
+    #[serde(rename = "en")]
+    English,
+    #[serde(rename = "tr")]
+    Turkish,
+}
+
+impl Language {
+    /// The operating system's language if it is one of the two, or English.
+    fn of_the_system() -> Self {
+        let turkish = sys_locale::get_locale().is_some_and(|locale| locale.starts_with("tr"));
+        if turkish {
+            Self::Turkish
+        } else {
+            Self::English
+        }
+    }
 }
 
 /// What the Quick Panel shows, sent each time an open panel has asked the Monitors.
@@ -68,6 +91,7 @@ impl From<sammy_deck_core::Card> for Card {
             monitor_id: card.monitor_id,
             name: card.name,
             brightness: card.brightness.map(Level::from),
+            asking: card.asking,
         }
     }
 }
@@ -103,6 +127,12 @@ async fn slide_brightness(
         .map_err(|problem| problem.to_string())
 }
 
+/// The language the interface is in.
+#[tauri::command]
+fn language() -> Language {
+    Language::of_the_system()
+}
+
 /// Closes the Quick Panel.
 #[tauri::command]
 fn close_panel(app: AppHandle) {
@@ -118,7 +148,12 @@ fn fit_panel(app: AppHandle, height: f64) {
 /// Every command and event exposed to the frontend. Register new ones here.
 fn specta_builder() -> Builder<tauri::Wry> {
     Builder::<tauri::Wry>::new()
-        .commands(collect_commands![slide_brightness, close_panel, fit_panel])
+        .commands(collect_commands![
+            slide_brightness,
+            language,
+            close_panel,
+            fit_panel
+        ])
         .events(collect_events![PanelShown])
 }
 
@@ -183,14 +218,11 @@ fn add_icon(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
-/// "Quit" in the operating system's language, for the one piece of text the
-/// interface does not draw.
+/// "Quit", the one piece of text the interface does not draw.
 fn quit_label() -> &'static str {
-    let turkish = sys_locale::get_locale().is_some_and(|locale| locale.starts_with("tr"));
-    if turkish {
-        "SammyDeck'ten Çık"
-    } else {
-        "Quit SammyDeck"
+    match Language::of_the_system() {
+        Language::English => "Quit SammyDeck",
+        Language::Turkish => "SammyDeck'ten Çık",
     }
 }
 
@@ -202,7 +234,6 @@ pub fn run() {
     export_bindings(&builder);
 
     tauri::Builder::default()
-        .plugin(tauri_plugin_opener::init())
         .invoke_handler(builder.invoke_handler())
         .setup(move |app| {
             builder.mount_events(app)?;

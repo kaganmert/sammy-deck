@@ -71,11 +71,13 @@ async fn the_panel_has_a_card_for_each_paired_monitor_with_its_name_and_brightne
                 monitor_id: "uuid:desk".to_owned(),
                 name: "Desk".to_owned(),
                 brightness: brightness(25),
+                asking: false,
             },
             Card {
                 monitor_id: "uuid:shelf".to_owned(),
                 name: "Shelf".to_owned(),
                 brightness: brightness(40),
+                asking: false,
             },
         ]
     );
@@ -113,11 +115,13 @@ async fn a_monitor_that_does_not_answer_keeps_its_card_without_a_brightness() {
                 monitor_id: "uuid:desk".to_owned(),
                 name: "Desk".to_owned(),
                 brightness: brightness(25),
+                asking: false,
             },
             Card {
                 monitor_id: "uuid:shelf".to_owned(),
                 name: "Shelf".to_owned(),
                 brightness: None,
+                asking: false,
             },
         ]
     );
@@ -172,6 +176,31 @@ async fn while_one_change_is_on_its_way_only_the_latest_position_is_sent_next() 
 }
 
 #[tokio::test]
+async fn cards_asked_for_before_the_slider_moved_do_not_bring_the_old_brightness_back() {
+    let desk = FakeMonitor::start(monitor_named("Desk", "uuid:desk", 25))
+        .await
+        .unwrap();
+    let shelf = FakeMonitor::start(monitor_named("Shelf", "uuid:shelf", 40))
+        .await
+        .unwrap();
+    let dir = TempDir::new().unwrap();
+    let store = store_in(&dir);
+    pair(&store, &desk).await;
+    pair(&store, &shelf).await;
+    let panel = QuickPanel::new(store);
+    // The cards wait for the slow Monitor, long after the quick one said 25.
+    shelf.answer_after(Duration::from_millis(400));
+
+    let (cards, answered) = tokio::join!(panel.cards(), async {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        panel.slide_brightness("uuid:desk", 31).await
+    });
+
+    assert_eq!(answered.unwrap(), brightness(31));
+    assert_eq!(cards.unwrap()[0].brightness, brightness(31));
+}
+
+#[tokio::test]
 async fn sliding_a_monitor_that_is_not_paired_fails() {
     let dir = TempDir::new().unwrap();
     let panel = QuickPanel::new(store_in(&dir));
@@ -184,10 +213,11 @@ async fn sliding_a_monitor_that_is_not_paired_fails() {
 /// Opens `panel`, reading every 40 ms, and hands back everything it shows.
 fn opened(panel: &Arc<QuickPanel>) -> (JoinHandle<()>, UnboundedReceiver<Vec<Card>>) {
     let (show, shown) = unbounded_channel();
+    let opening = panel.open();
     let panel = Arc::clone(panel);
     let open = tokio::spawn(async move {
         panel
-            .show_while_open(Duration::from_millis(40), move |cards| {
+            .show_while_open(opening, Duration::from_millis(40), move |cards| {
                 let _ = show.send(cards.unwrap());
             })
             .await;
@@ -202,6 +232,85 @@ async fn next(shown: &mut UnboundedReceiver<Vec<Card>>) -> Vec<Card> {
         .expect("the panel was closed")
 }
 
+/// What the panel shows once the first Monitor in it has answered.
+async fn next_answered(shown: &mut UnboundedReceiver<Vec<Card>>) -> Vec<Card> {
+    let mut cards = next(shown).await;
+    while cards[0].asking {
+        cards = next(shown).await;
+    }
+    cards
+}
+
+#[tokio::test]
+async fn an_opened_panel_shows_every_card_at_once_and_each_brightness_as_its_monitor_answers() {
+    let desk = FakeMonitor::start(monitor_named("Desk", "uuid:desk", 25))
+        .await
+        .unwrap();
+    let shelf = FakeMonitor::start(monitor_named("Shelf", "uuid:shelf", 40))
+        .await
+        .unwrap();
+    let dir = TempDir::new().unwrap();
+    let store = store_in(&dir);
+    pair(&store, &desk).await;
+    pair(&store, &shelf).await;
+    let panel = Arc::new(QuickPanel::new(store));
+    shelf.answer_after(Duration::from_millis(400));
+
+    let (open, mut shown) = opened(&panel);
+    let at_once = next(&mut shown).await;
+    let when_one_answered = next(&mut shown).await;
+    panel.close();
+    open.await.unwrap();
+
+    let asking = |id: &str, name: &str| Card {
+        monitor_id: id.to_owned(),
+        name: name.to_owned(),
+        brightness: None,
+        asking: true,
+    };
+    assert_eq!(
+        at_once,
+        vec![asking("uuid:desk", "Desk"), asking("uuid:shelf", "Shelf")]
+    );
+    assert_eq!(
+        when_one_answered,
+        vec![
+            Card {
+                monitor_id: "uuid:desk".to_owned(),
+                name: "Desk".to_owned(),
+                brightness: brightness(25),
+                asking: false,
+            },
+            asking("uuid:shelf", "Shelf"),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_panel_closed_before_it_began_to_show_asks_nothing() {
+    let desk = FakeMonitor::start(monitor_named("Desk", "uuid:desk", 25))
+        .await
+        .unwrap();
+    let dir = TempDir::new().unwrap();
+    let store = store_in(&dir);
+    pair(&store, &desk).await;
+    let panel = QuickPanel::new(store);
+    let asked_before = desk.ip_control_requests();
+
+    let opening = panel.open();
+    panel.close();
+    let mut shown = 0;
+    tokio::time::timeout(
+        WAIT,
+        panel.show_while_open(opening, Duration::from_millis(40), |_| shown += 1),
+    )
+    .await
+    .expect("the panel went on showing after it was closed");
+
+    assert_eq!(shown, 0);
+    assert_eq!(desk.ip_control_requests(), asked_before);
+}
+
 #[tokio::test]
 async fn an_open_panel_shows_a_brightness_that_was_changed_elsewhere() {
     let desk = FakeMonitor::start(monitor_named("Desk", "uuid:desk", 25))
@@ -213,7 +322,7 @@ async fn an_open_panel_shows_a_brightness_that_was_changed_elsewhere() {
     let panel = Arc::new(QuickPanel::new(store));
 
     let (open, mut shown) = opened(&panel);
-    let at_first = next(&mut shown).await;
+    let at_first = next_answered(&mut shown).await;
     desk.set_brightness(33);
     let mut later = next(&mut shown).await;
     while later[0].brightness == brightness(25) {
@@ -237,8 +346,7 @@ async fn a_closed_panel_asks_nothing_of_the_monitor() {
     let panel = Arc::new(QuickPanel::new(store));
 
     let (open, mut shown) = opened(&panel);
-    next(&mut shown).await;
-    next(&mut shown).await;
+    next_answered(&mut shown).await;
     panel.close();
     open.await.unwrap();
     let asked_while_open = desk.ip_control_requests();

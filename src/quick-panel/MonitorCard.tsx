@@ -12,7 +12,9 @@ export function MonitorCard({ card }: { card: Card }) {
       {card.brightness ? (
         <Brightness monitorId={card.monitorId} read={card.brightness} />
       ) : (
-        <p className="text-[12px] leading-5 text-muted-foreground">{words.noAnswer}</p>
+        <p className="text-[12px] leading-5 text-muted-foreground">
+          {card.asking ? words.askingThisOne : words.noAnswer}
+        </p>
       )}
     </section>
   );
@@ -29,13 +31,15 @@ function Brightness({ monitorId, read }: { monitorId: string; read: Level }) {
   const held = useRef(false);
   const onTheirWay = useRef(0);
 
-  // What the panel read from the Monitor counts, unless a change made here is
-  // still on its way: then the reading may be older than the change.
+  // Each time the panel is told what to show, `read` is new. It counts unless
+  // the slider is held or a change made here is still on its way, which it may
+  // be older than. Letting go of the slider is not news: the number then stays
+  // what the Monitor answered to the slider.
   useEffect(() => {
-    if (dragged === null && onTheirWay.current === 0) {
+    if (!held.current && onTheirWay.current === 0) {
       setAnswered(read.value);
     }
-  }, [read.value, dragged]);
+  }, [read]);
 
   function settle() {
     if (!held.current && onTheirWay.current === 0) {

@@ -18,7 +18,8 @@ const LABEL: &str = "panel";
 const WIDTH: f64 = 320.0;
 /// The height until the interface has said how tall its content is.
 const FIRST_HEIGHT: f64 = 120.0;
-/// Between the panel and the icon, and between the panel and the screen's edges.
+/// Between the panel and the icon, and between the panel and the Display's edges.
+/// In logical pixels.
 const GAP: f64 = 6.0;
 /// How often an open panel asks the Monitors again.
 const EVERY: Duration = Duration::from_secs(3);
@@ -32,6 +33,8 @@ const JUST_NOW: Duration = Duration::from_millis(300);
 pub struct Shell {
     /// Where the icon was when it was last clicked.
     icon: Mutex<Option<Area>>,
+    /// How tall the interface last said its content is, in logical pixels.
+    height: Mutex<Option<f64>>,
     closed_at: Mutex<Option<Instant>>,
 }
 
@@ -57,10 +60,13 @@ pub fn toggle(app: &AppHandle, icon: Area) {
     platform::show(app);
 
     let quick_panel = Arc::clone(&app.state::<Arc<QuickPanel>>());
+    // Opened here and not in the task, so that a close that comes before the
+    // task has started still ends it.
+    let opening = quick_panel.open();
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         quick_panel
-            .show_while_open(EVERY, |cards| {
+            .show_while_open(opening, EVERY, |cards| {
                 // Nobody is listening if the window is gone, and then there is
                 // nobody to tell.
                 let _ = PanelShown::from(cards).emit(&app);
@@ -71,11 +77,12 @@ pub fn toggle(app: &AppHandle, icon: Area) {
 
 /// Closes the panel. Nothing is asked of any Monitor from here on.
 pub fn close(app: &AppHandle) {
+    // Whatever became of the window, the Monitors are left alone.
+    app.state::<Arc<QuickPanel>>().close();
     if !platform::is_visible(app) {
         return;
     }
     platform::hide(app);
-    app.state::<Arc<QuickPanel>>().close();
     *lock(&app.state::<Shell>().closed_at) = Some(Instant::now());
 }
 
@@ -84,9 +91,11 @@ pub fn fit(app: &AppHandle, height: f64) {
     let Some(window) = app.get_webview_window(LABEL) else {
         return;
     };
+    let height = height.ceil();
+    *lock(&app.state::<Shell>().height) = Some(height);
     // A window that cannot be resized keeps the size it has, which still shows
     // the panel.
-    let _ = window.set_size(LogicalSize::new(WIDTH, height.ceil()));
+    let _ = window.set_size(LogicalSize::new(WIDTH, height));
     place(app);
 }
 
@@ -98,33 +107,37 @@ fn place(app: &AppHandle) {
     let Some(icon) = *lock(&app.state::<Shell>().icon) else {
         return;
     };
-    let Some((x, y)) = beside(&window, icon) else {
+    let height = lock(&app.state::<Shell>().height).unwrap_or(FIRST_HEIGHT);
+    let Some((x, y)) = beside(&window, icon, height) else {
         return;
     };
     // A window that cannot be moved stays where it is, which still shows the panel.
     let _ = window.set_position(PhysicalPosition::new(x, y));
 }
 
-fn beside(window: &WebviewWindow, icon: Area) -> Option<(f64, f64)> {
+/// Where a panel `height` logical pixels tall goes, in physical pixels.
+fn beside(window: &WebviewWindow, icon: Area, height: f64) -> Option<(f64, f64)> {
     let display = window
         .monitor_from_point(icon.x + icon.width / 2.0, icon.y + icon.height / 2.0)
         .ok()
         .flatten()
         .or(window.primary_monitor().ok().flatten())?;
-    let usable = display.work_area();
-    let screen = Area {
-        x: f64::from(usable.position.x),
-        y: f64::from(usable.position.y),
-        width: f64::from(usable.size.width),
-        height: f64::from(usable.size.height),
+    let work_area = display.work_area();
+    let usable = Area {
+        x: f64::from(work_area.position.x),
+        y: f64::from(work_area.position.y),
+        width: f64::from(work_area.size.width),
+        height: f64::from(work_area.size.height),
     };
-    let size = window.outer_size().ok()?;
+    // The size the window is about to have on the Display it is going to, which
+    // is not always the size it has now.
+    let scale = display.scale_factor();
     Some(beside_icon(
         icon,
-        f64::from(size.width),
-        f64::from(size.height),
-        screen,
-        GAP * display.scale_factor(),
+        WIDTH * scale,
+        height * scale,
+        usable,
+        GAP * scale,
     ))
 }
 
@@ -133,7 +146,7 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 /// A panel in the macOS sense: it does not take the front app's place, and it
-/// opens over an app that fills the screen.
+/// opens over an app that fills the Display.
 #[cfg(target_os = "macos")]
 #[allow(
     clippy::unused_unit,
@@ -141,7 +154,7 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 )]
 mod platform {
     use tauri::window::{Effect, EffectState, EffectsBuilder};
-    use tauri::{AppHandle, LogicalSize, Size, WebviewUrl};
+    use tauri::{AppHandle, LogicalSize, Size, Webview, WebviewUrl};
     use tauri_nspanel::{
         CollectionBehavior, ManagerExt, PanelBuilder, PanelLevel, StyleMask, tauri_panel,
     };
@@ -213,6 +226,12 @@ mod platform {
     pub fn show(app: &AppHandle) {
         if let Ok(panel) = app.get_webview_panel(LABEL) {
             panel.show_and_make_key();
+            // The keys go to the interface, which is what closes on Esc. A
+            // panel whose interface cannot take them still closes on a click
+            // elsewhere.
+            if let Some(window) = panel.to_window() {
+                let _ = AsRef::<Webview>::as_ref(&window).set_focus();
+            }
         }
     }
 

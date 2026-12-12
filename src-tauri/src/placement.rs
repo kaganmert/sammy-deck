@@ -21,34 +21,31 @@ impl Area {
 
 /// The top left corner for a panel of `width` by `height` opened from `icon`.
 ///
-/// The panel is centred on the icon and hangs below it when the icon is in the
-/// upper half of the screen (the macOS menu bar, a Windows taskbar at the top),
-/// or stands above it otherwise. It keeps `gap` away from the icon and from the
-/// edges of `screen`, the part of the display that windows may use.
-pub fn beside_icon(icon: Area, width: f64, height: f64, screen: Area, gap: f64) -> (f64, f64) {
+/// The panel is centred on the icon and hangs `gap` below it, and is then moved
+/// as little as it takes to keep it `gap` inside `usable`, the part of the
+/// Display that windows may use. Below an icon in the macOS menu bar that moves
+/// nothing; from an icon in a taskbar at the bottom it puts the panel just
+/// above the taskbar.
+pub fn beside_icon(icon: Area, width: f64, height: f64, usable: Area, gap: f64) -> (f64, f64) {
     let centred = icon.x + icon.width / 2.0 - width / 2.0;
-    let leftmost = screen.x + gap;
-    let rightmost = (screen.right() - gap - width).max(leftmost);
-    let x = centred.clamp(leftmost, rightmost);
+    let leftmost = usable.x + gap;
+    let rightmost = (usable.right() - gap - width).max(leftmost);
 
-    let icon_is_up = icon.y + icon.height / 2.0 < screen.y + screen.height / 2.0;
-    let wanted = if icon_is_up {
-        icon.bottom() + gap
-    } else {
-        icon.y - gap - height
-    };
-    let topmost = screen.y + gap;
-    let bottommost = (screen.bottom() - gap - height).max(topmost);
-    let y = wanted.clamp(topmost, bottommost);
+    let below = icon.bottom() + gap;
+    let topmost = usable.y + gap;
+    let bottommost = (usable.bottom() - gap - height).max(topmost);
 
-    (x, y)
+    (
+        centred.clamp(leftmost, rightmost),
+        below.clamp(topmost, bottommost),
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// A 1440 by 900 display with a 24 pixel menu bar above the usable part.
+    /// A 1440 by 900 Display with a 24 pixel menu bar above the usable part.
     const UNDER_A_MENU_BAR: Area = Area {
         x: 0.0,
         y: 24.0,
@@ -56,7 +53,7 @@ mod tests {
         height: 876.0,
     };
 
-    /// A 1920 by 1080 display with a 40 pixel taskbar below the usable part.
+    /// A 1920 by 1080 Display with a 40 pixel taskbar below the usable part.
     const ABOVE_A_TASKBAR: Area = Area {
         x: 0.0,
         y: 0.0,
@@ -81,14 +78,21 @@ mod tests {
     }
 
     #[test]
-    fn a_panel_stands_above_an_icon_in_a_taskbar_at_the_bottom() {
+    fn a_panel_hangs_a_gap_below_its_icon_wherever_the_icon_is() {
+        let corner = beside_icon(icon_at(1000.0, 300.0), 320.0, 200.0, UNDER_A_MENU_BAR, 6.0);
+
+        assert_eq!(corner, (852.0, 330.0));
+    }
+
+    #[test]
+    fn a_panel_opened_from_a_taskbar_at_the_bottom_stands_just_above_the_taskbar() {
         let corner = beside_icon(icon_at(1700.0, 1048.0), 320.0, 200.0, ABOVE_A_TASKBAR, 6.0);
 
         assert_eq!(corner, (1552.0, 834.0));
     }
 
     #[test]
-    fn a_panel_opened_from_an_icon_at_the_edge_stays_on_the_screen() {
+    fn a_panel_opened_from_an_icon_at_the_edge_stays_on_the_display() {
         let corner = beside_icon(icon_at(1410.0, 0.0), 320.0, 200.0, UNDER_A_MENU_BAR, 6.0);
 
         assert_eq!(corner, (1114.0, 30.0));
@@ -107,7 +111,7 @@ mod tests {
     }
 
     #[test]
-    fn a_panel_taller_than_the_screen_starts_at_the_top_of_it() {
+    fn a_panel_taller_than_the_display_starts_at_the_top_of_it() {
         let corner = beside_icon(icon_at(1000.0, 0.0), 320.0, 2000.0, UNDER_A_MENU_BAR, 6.0);
 
         assert_eq!(corner, (852.0, 30.0));

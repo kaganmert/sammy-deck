@@ -113,7 +113,7 @@ GLOSSARY.md           The project's vocabulary
 docs/adr/             Decisions and why they were made
 ```
 
-`src-tauri` is a thin bridge: a command takes its arguments, calls into `crates/core`, and returns the result. Keep logic in `crates/core` so it can be tested without the app. What the Quick Panel shows and does is in `crates/core` too (`QuickPanel`), tested against the fake monitor; the interface only draws it.
+`src-tauri` is a thin bridge: a command takes its arguments, calls into `crates/core`, and returns the result. Keep logic in `crates/core` so it can be tested without the app. What the Quick Panel shows and does is in `crates/core` too (`QuickPanel`), tested against the fake monitor; the interface draws it and follows the pointer.
 
 ## Requirements
 
@@ -167,7 +167,7 @@ SAMMY_DECK_CONFIG_DIR=/tmp/sammy-dev SAMMY_DECK_SECRETS=file pnpm tauri dev
 
 Click the icon in the menu bar. Dragging the slider changes the fake monitor's Brightness, and `sammy brightness 10` in the other terminal shows up in the open panel within a few seconds.
 
-To work on how the Quick Panel looks without the app at all, run `pnpm dev` and open `http://localhost:1420/preview.html` in a browser. A stand-in answers for the Rust side. `?show=none`, `?show=silent`, `?show=unreadable` and `?show=asking` show the panel's other states.
+To work on how the Quick Panel looks without the app at all, run `pnpm dev` and open `http://localhost:1420/preview.html` in a browser. A stand-in answers for the Rust side. `?show=none`, `?show=silent`, `?show=unreadable` and `?show=asking` show the panel's other states, and `&in=tr` shows them in Turkish.
 
 ## Adding a command
 

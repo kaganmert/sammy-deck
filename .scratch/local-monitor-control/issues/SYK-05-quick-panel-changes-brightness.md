@@ -37,27 +37,34 @@ Developing against a real Monitor from an unsigned build asks for Keychain acces
 
 ## Comments
 
-**Implemented on `feature/SYK-05`. Nobody has seen the real panel yet.** The session that wrote it could not click a menu bar icon or take a picture of the screen. Every criterion that needs eyes on the running app is open until the user has tried it; the one ticked is the one the tests prove.
+**Implemented on `feature/SYK-05`. Tried once by the user, against the fake Monitor only.** The session that wrote it could not click a menu bar icon or take a picture of the screen, so every criterion that needs eyes on the running app stays open until the user has said it holds. The one ticked is the one the tests prove.
+
+What the user saw and asked for (2026-12-12, development build, fake Monitor):
+
+- The panel opened and the slider changed the Brightness, but after letting go the number went back to the old value and then, a moment later, to the new one. Cause: letting go of the slider made the interface show the last reading again, which was from before the drag. Fixed in the interface, and in `QuickPanel`, where a reading that was asked for before a change made from the panel no longer replaces what the Monitor answered to that change. Not yet tried again by the user.
 
 What stands behind each criterion as of now:
 
-- The one-request-at-a-time slider, showing a Brightness that was changed elsewhere, and asking nothing while closed are `QuickPanel` in `crates/core`, tested against the fake Monitor (`crates/core/tests/quick_panel.rs`, 9 tests).
-- Where the panel goes next to its icon is a function of its own with tests (`src-tauri/src/placement.rs`, 5 tests). It hangs below an icon in the upper half of the screen and stands above one in the lower half, so a Windows taskbar is covered without having been tried.
-- The interface was looked at in headless Chrome through `/preview.html`, where a stand-in answers for the Rust side: two cards, a Monitor that does not answer, no paired Monitor, Pairings that cannot be read. Chrome is not the browser engine the app uses on macOS, and nothing was dragged.
-- The app builds and starts, and stays up with the fake Monitor paired. That is all that is known about the window itself.
+- The one-change-at-a-time slider, showing a Brightness that was changed elsewhere, and asking nothing while closed are `QuickPanel` in `crates/core`, tested against the fake Monitor (`crates/core/tests/quick_panel.rs`, 12 tests).
+- Where the panel goes next to its icon is a function of its own with tests (`src-tauri/src/placement.rs`, 6 tests).
+- The interface was looked at in headless Chrome through `/preview.html`, where a stand-in answers for the Rust side: two cards, a Monitor still being asked, a Monitor that does not answer, no paired Monitor, Pairings that cannot be read, in English and Turkish. Chrome is not the browser engine the app uses on macOS, and nothing was dragged there.
+- The follow-the-pointer part of the slider is in the interface (`src/quick-panel/MonitorCard.tsx`) and has no automated test. It is where the bug above was.
 
 Decisions worth knowing about:
 
-- `QuickPanel::show_while_open` is the only thing that asks a Monitor anything without the user doing something. The window starts it when it shows and ends it when it hides, so "closed asks nothing" is one place.
-- A position the slider passed through is never sent once a later one exists; its call answers with nothing. The knob follows the pointer while it is held, and the number is always what the Monitor last answered.
-- A reading that arrives while a change made in the panel is still on its way is not shown, since it may be older than the change.
-- A Monitor that does not answer keeps its card and says "No answer". Telling Off from Unreachable is SYK-06.
+- `QuickPanel` remembers what each Monitor last said. An opened panel shows that at once and then each Monitor's card as it answers, so a Monitor that is slow or does not answer holds back no card but its own. A Monitor that has never answered yet shows "Asking…".
+- `QuickPanel::show_while_open` is the only thing that asks a Monitor anything without the user doing something. The window opens the panel when it shows and closes it when it hides; closing drops whatever was being asked.
+- A position the slider passed through is never sent once a later one exists; its call answers with nothing. The knob follows the pointer while it is held, and the number is what the Monitor last answered.
+- A Monitor that does not answer keeps its card and says "No answer". So does one whose Pairing it turns down, or that has no Brightness to tell. Telling Off from Unreachable is SYK-06.
 - The right-click menu has Quit already. Without a Dock icon there would be no other way to quit. Open Deck joins it in SYK-07.
-- The menu bar icon is a template image on macOS. On Windows the app's own icon stands in, since a black mark would vanish on a dark taskbar.
-- The panel's position is worked out here instead of with `tauri-plugin-positioner`, which does not handle a taskbar on the left or right.
-- "Quit" is the one piece of text the interface does not draw, so the Rust side asks the operating system for its language on its own (`sys-locale`).
-- `/preview.html` was added so that the look can be worked on, and looked at, without the app. It is not in the built app.
+- The menu bar icon is a template image on macOS. On Windows the app's own icon stands in, since a black mark would vanish on a dark taskbar. The Windows side exists so that the app builds there; nobody has run it.
+- The panel is centred on its icon, a gap below it, and then kept inside the part of the Display that windows may use. That one rule also puts it above a taskbar at the bottom. `tauri-plugin-positioner` was not used: it does not handle a taskbar at the side.
+- The Rust side decides the language (`sys-locale`) and the interface asks it, so the menu and the panel cannot disagree. Why the Pairings could not be read is shown in English either way: it is the error's own text.
+- `/preview.html` was added so that the look can be worked on, and looked at, without the app. It is not in the built app and is not a test.
+- The scaffold's `opener` plugin is gone; nothing used it and the panel's window had its permissions.
 
-Not verified: everything about the real window (that it opens under the icon, over a full-screen app, without taking the front app's place; that a click outside and Esc close it; that it is see-through the way a system panel is; that the accent colour is the user's), Turkish, a real Monitor, Windows beyond what CI builds.
+Found in review and fixed: a Monitor that did not answer held back every card for seconds; a panel closed before it had begun to show went on asking; a close that found the window already hidden left the asking running; the keys may not have reached the interface, so Esc may not have worked (the interface is now given them on every opening; not seen to work yet); the window was placed with its old height after being resized; two placement tests passed whichever way the panel was put.
 
-Left as is: each request opens a new connection to the Monitor, so a drag pays for a TLS handshake per position sent. Whether that can be felt is for the hand test to say.
+Not verified: that the panel opens under the icon and over a full-screen app without taking the front app's place; that a click outside and Esc close it; that it is see-through the way a system panel is; that the accent colour is the user's; Turkish in the app itself; a real Monitor; Windows beyond what CI builds.
+
+Left as is: each request opens a new connection to the Monitor, so a drag pays for a TLS handshake per position sent. Whether that can be felt on a real Monitor is for the hand test to say.
