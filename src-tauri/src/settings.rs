@@ -93,7 +93,7 @@ pub struct LanguageChanged {
 }
 
 /// The language the interface is in on this computer.
-pub fn spoken(settings: &sammy_deck_core::Settings) -> Language {
+pub fn interface_language(settings: &sammy_deck_core::Settings) -> Language {
     settings
         .language(sys_locale::get_locale().as_deref())
         .into()
@@ -104,7 +104,7 @@ struct LoginItem(AutoLaunch);
 
 impl LaunchAtLogin for LoginItem {
     fn is_on(&self) -> sammy_deck_core::Result<bool> {
-        self.0.is_enabled().map_err(untold)
+        self.0.is_enabled().map_err(login_error)
     }
 
     fn turn(&self, on: bool) -> sammy_deck_core::Result<()> {
@@ -121,12 +121,26 @@ impl LaunchAtLogin for LoginItem {
             {
                 Ok(())
             }
-            turned => turned.map_err(untold),
+            turned => turned.map_err(login_error),
         }
     }
 }
 
-fn untold(problem: impl std::fmt::Display) -> sammy_deck_core::Error {
+/// Stands in where the operating system's side could not be set up: launch at
+/// login can neither be read nor changed, and Settings says why.
+struct NoLoginItem(String);
+
+impl LaunchAtLogin for NoLoginItem {
+    fn is_on(&self) -> sammy_deck_core::Result<bool> {
+        Err(login_error(&self.0))
+    }
+
+    fn turn(&self, _on: bool) -> sammy_deck_core::Result<()> {
+        Err(login_error(&self.0))
+    }
+}
+
+fn login_error(problem: impl std::fmt::Display) -> sammy_deck_core::Error {
     sammy_deck_core::Error::LaunchAtLogin(problem.to_string())
 }
 
@@ -137,34 +151,45 @@ fn untold(problem: impl std::fmt::Display) -> sammy_deck_core::Error {
 /// A Launch Agent because it asks nothing of how the app is signed, and is
 /// the only way on macOS that hands the app [`AT_LOGIN`]. Naming the app's
 /// identifier in it has macOS list it under the app's name.
-pub fn login_item(app: &AppHandle) -> sammy_deck_core::Result<Box<dyn LaunchAtLogin>> {
-    let program = std::env::current_exe()
-        .and_then(|program| program.canonicalize())
-        .map_err(untold)?;
+///
+/// A development build has an entry of its own, so that trying the switch in
+/// one neither shows nor replaces what an installed SammyDeck has set.
+pub fn login_item(app: &AppHandle) -> Box<dyn LaunchAtLogin> {
     let identifier = app.config().identifier.as_str();
     // What the entry goes by: a file name among the Launch Agents on macOS,
     // where the custom is the identifier, and a name somebody reads elsewhere.
-    let name = if cfg!(target_os = "macos") {
-        identifier
-    } else {
-        "SammyDeck"
+    let name = match (cfg!(target_os = "macos"), cfg!(debug_assertions)) {
+        (true, false) => identifier.to_owned(),
+        (true, true) => format!("{identifier}.dev"),
+        (false, false) => "SammyDeck".to_owned(),
+        (false, true) => "SammyDeck (dev)".to_owned(),
     };
-    let entry = AutoLaunchBuilder::new()
-        .set_app_name(name)
-        .set_app_path(&program.to_string_lossy())
-        .set_args(&[AT_LOGIN])
-        .set_bundle_identifiers(&[identifier])
-        .set_macos_launch_mode(MacOSLaunchMode::LaunchAgent)
-        .set_windows_enable_mode(WindowsEnableMode::CurrentUser)
-        .build()
-        .map_err(untold)?;
-    Ok(Box::new(LoginItem(entry)))
+    // The path as the operating system gives it. Made canonical, Windows
+    // would be handed a form of it that its `Run` key is not known to take.
+    let entry = std::env::current_exe()
+        .map_err(login_error)
+        .and_then(|program| {
+            AutoLaunchBuilder::new()
+                .set_app_name(&name)
+                .set_app_path(&program.to_string_lossy())
+                .set_args(&[AT_LOGIN])
+                .set_bundle_identifiers(&[identifier])
+                .set_macos_launch_mode(MacOSLaunchMode::LaunchAgent)
+                .set_windows_enable_mode(WindowsEnableMode::CurrentUser)
+                .build()
+                .map_err(login_error)
+        });
+    match entry {
+        Ok(entry) => Box::new(LoginItem(entry)),
+        // Not worth refusing to start over: Settings says what is wrong.
+        Err(problem) => Box::new(NoLoginItem(problem.to_string())),
+    }
 }
 
 /// The language the interface is in.
 #[tauri::command]
 pub fn language(settings: Settings<'_>) -> Language {
-    spoken(&settings)
+    interface_language(&settings)
 }
 
 /// What Settings says of the language.
@@ -184,8 +209,8 @@ pub fn choose_language(
     settings
         .choose_language(choice.into())
         .map_err(|problem| problem.to_string())?;
-    let language = spoken(&settings);
-    crate::word_menu(&app, language);
+    let language = interface_language(&settings);
+    crate::translate_menu(&app, language);
     // A window that is not told keeps its language until the next launch.
     let _ = LanguageChanged { language }.emit(&app);
     Ok(())

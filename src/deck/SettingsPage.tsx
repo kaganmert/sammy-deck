@@ -8,19 +8,19 @@ import { Switch } from "./Switch";
 export function SettingsPage() {
   // Nothing until it has been asked.
   const [language, setLanguage] = useState<LanguageChoice | null>(null);
-  const [atLogin, setAtLogin] = useState<boolean | null>(null);
+  const [launches, setLaunches] = useState<boolean | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
 
   useEffect(() => {
     void commands.languageChoice().then(setLanguage);
-    // The operating system keeps launch at login, and somebody can change it
-    // there while this page is open.
-    function readAtLogin() {
-      commands.launchesAtLogin().then(setAtLogin, (problem) => setProblem(String(problem)));
+    // The operating system keeps launch at login, and it can change there
+    // while this page is open.
+    function readLaunches() {
+      commands.launchesAtLogin().then(setLaunches, (problem) => setProblem(String(problem)));
     }
-    readAtLogin();
-    window.addEventListener("focus", readAtLogin);
-    return () => window.removeEventListener("focus", readAtLogin);
+    readLaunches();
+    window.addEventListener("focus", readLaunches);
+    return () => window.removeEventListener("focus", readLaunches);
   }, []);
 
   function chooseLanguage(choice: LanguageChoice) {
@@ -33,7 +33,7 @@ export function SettingsPage() {
 
   function launchAtLogin(on: boolean) {
     setProblem(null);
-    commands.launchAtLogin(on).then(setAtLogin, (problem) => setProblem(String(problem)));
+    commands.launchAtLogin(on).then(setLaunches, (problem) => setProblem(String(problem)));
   }
 
   return (
@@ -65,9 +65,9 @@ export function SettingsPage() {
         </div>
         <Switch
           aria-labelledby="launch-at-login"
-          on={atLogin ?? false}
-          disabled={atLogin === null}
-          onClick={() => launchAtLogin(!atLogin)}
+          on={launches ?? false}
+          disabled={launches === null}
+          onClick={() => launchAtLogin(!launches)}
         />
       </div>
 

@@ -2,9 +2,8 @@
 //! and launch at login.
 //!
 //! The language is kept in a file next to the Pairings. Whether SammyDeck
-//! launches at login is kept by the operating system, which is asked each time:
-//! somebody can take SammyDeck off the login items there. The `sammy` command
-//! reads none of this.
+//! launches at login is kept by the operating system, which is asked each
+//! time. The `sammy` command reads none of this.
 
 use std::path::PathBuf;
 use std::sync::{Mutex, PoisonError};
@@ -27,7 +26,7 @@ pub enum Language {
 
 /// What Settings says of the language.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "snake_case")]
 pub enum LanguageChoice {
     /// The operating system's language.
     #[default]
@@ -67,14 +66,15 @@ impl LanguageChoice {
 pub trait LaunchAtLogin: Send + Sync {
     /// Whether the operating system launches SammyDeck at login.
     fn is_on(&self) -> Result<bool>;
-    /// Has the operating system launch SammyDeck at login, or no longer.
+    /// Has the operating system launch SammyDeck at login, from where the
+    /// program that is running is now, or no longer launch it.
     fn turn(&self, on: bool) -> Result<()>;
 }
 
 /// What the file holds. Anything it does not say is as it is before anybody
 /// set it.
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
+#[serde(default)]
 struct Kept {
     language: LanguageChoice,
     /// Whether launch at login has been offered after a Pairing. It is offered once.
@@ -84,7 +84,7 @@ struct Kept {
 /// The Settings of the app.
 pub struct Settings {
     path: PathBuf,
-    at_login: Box<dyn LaunchAtLogin>,
+    system: Box<dyn LaunchAtLogin>,
     /// Held while the file is read, changed and written back.
     changing: Mutex<()>,
 }
@@ -92,16 +92,16 @@ pub struct Settings {
 impl Settings {
     /// Opens the Settings of the current user, next to their Pairings,
     /// honouring [`CONFIG_DIR_VARIABLE`](crate::CONFIG_DIR_VARIABLE).
-    pub fn open_default(at_login: Box<dyn LaunchAtLogin>) -> Result<Self> {
-        Ok(Self::new(config_dir()?, at_login))
+    pub fn open_default(system: Box<dyn LaunchAtLogin>) -> Result<Self> {
+        Ok(Self::new(config_dir()?, system))
     }
 
     /// Settings kept in `dir`, on an operating system whose side of launch at
-    /// login is `at_login`.
-    pub fn new(dir: impl Into<PathBuf>, at_login: Box<dyn LaunchAtLogin>) -> Self {
+    /// login is `system`.
+    pub fn new(dir: impl Into<PathBuf>, system: Box<dyn LaunchAtLogin>) -> Self {
         Self {
             path: dir.into().join(SETTINGS_FILE),
-            at_login,
+            system,
             changing: Mutex::new(()),
         }
     }
@@ -123,25 +123,38 @@ impl Settings {
 
     /// Whether SammyDeck launches at login.
     pub fn launches_at_login(&self) -> Result<bool> {
-        self.at_login.is_on()
+        self.system.is_on()
     }
 
     /// Has SammyDeck launch at login, or no longer.
     pub fn launch_at_login(&self, on: bool) -> Result<()> {
-        self.at_login.turn(on)
+        self.system.turn(on)
     }
 
-    /// Whether launch at login is to be offered, now that a Pairing was made
-    /// in the app. It is offered once: asking this is what uses the offer up,
-    /// also when there is nothing to offer because it is on already.
-    pub(crate) fn offers_launch_at_login(&self) -> bool {
-        if self.kept().launch_at_login_offered {
+    /// For when the app is launched: launch at login that is on is turned on
+    /// anew, so that what is launched at the next login is the program that
+    /// is running now. The app may have been moved since it was turned on.
+    pub fn renew_launch_at_login(&self) {
+        if self.launches_at_login().unwrap_or(false) {
+            // If it cannot be, it stays as it was, which the switch shows.
+            let _ = self.launch_at_login(true);
+        }
+    }
+
+    /// Takes the offer of launch at login, now that a Pairing was made in the
+    /// app, and says whether there was one to take. There is one once: taking
+    /// it uses it up, also when it comes to nothing because launch at login
+    /// is on already.
+    pub(crate) fn take_launch_at_login_offer(&self) -> bool {
+        let _changing = self.changing.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut kept = self.kept();
+        if kept.launch_at_login_offered {
             return false;
         }
+        kept.launch_at_login_offered = true;
         // An offer that cannot be remembered would be made after every
         // Pairing, so it is not made.
-        let remembered = self.keep(|kept| kept.launch_at_login_offered = true);
-        remembered.is_ok() && !self.launches_at_login().unwrap_or(false)
+        write_json(&self.path, &kept).is_ok() && !self.launches_at_login().unwrap_or(false)
     }
 
     /// What the file holds. A file that is missing or cannot be read holds

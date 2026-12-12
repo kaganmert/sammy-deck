@@ -1,30 +1,13 @@
 //! What Settings keeps: the language the interface is in, and launch at login.
-//!
-//! The operating system's side of launch at login is stood in for, so no test
-//! changes what this computer does at login.
+
+mod common;
 
 use std::fs;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
-use sammy_deck_core::{Language, LanguageChoice, LaunchAtLogin, Result, Settings};
+use sammy_deck_core::{Language, LanguageChoice, LaunchAtLogin, Settings};
 use tempfile::TempDir;
 
-/// What the operating system would hold. Clones share it, as two launches of
-/// the app share the one operating system.
-#[derive(Clone, Default)]
-struct AtLogin(Arc<AtomicBool>);
-
-impl LaunchAtLogin for AtLogin {
-    fn is_on(&self) -> Result<bool> {
-        Ok(self.0.load(Ordering::SeqCst))
-    }
-
-    fn turn(&self, on: bool) -> Result<()> {
-        self.0.store(on, Ordering::SeqCst);
-        Ok(())
-    }
-}
+use crate::common::AtLogin;
 
 fn settings_in(dir: &TempDir) -> Settings {
     Settings::new(dir.path(), Box::new(AtLogin::default()))
@@ -131,5 +114,31 @@ fn launch_at_login_is_what_the_operating_system_says_it_is() {
     // Somebody takes SammyDeck off the login items in the operating system's own settings.
     at_login.turn(false).unwrap();
 
+    assert!(!settings.launches_at_login().unwrap());
+}
+
+#[test]
+fn launch_at_login_that_is_on_is_made_to_name_the_running_program_at_launch() {
+    let dir = TempDir::new().unwrap();
+    let at_login = AtLogin::default();
+    let settings = Settings::new(dir.path(), Box::new(at_login.clone()));
+    settings.launch_at_login(true).unwrap();
+
+    // The app is launched again, perhaps from where it was moved to since.
+    settings.renew_launch_at_login();
+
+    assert_eq!(at_login.times_turned_on(), 2);
+    assert!(settings.launches_at_login().unwrap());
+}
+
+#[test]
+fn launch_at_login_that_is_off_stays_off_at_launch() {
+    let dir = TempDir::new().unwrap();
+    let at_login = AtLogin::default();
+    let settings = Settings::new(dir.path(), Box::new(at_login.clone()));
+
+    settings.renew_launch_at_login();
+
+    assert_eq!(at_login.times_turned_on(), 0);
     assert!(!settings.launches_at_login().unwrap());
 }

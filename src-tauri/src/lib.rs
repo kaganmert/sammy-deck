@@ -310,7 +310,7 @@ fn menu(app: &AppHandle, language: Language) -> tauri::Result<Menu<tauri::Wry>> 
 }
 
 /// Puts the icon's menu in `language`.
-fn word_menu(app: &AppHandle, language: Language) {
+fn translate_menu(app: &AppHandle, language: Language) {
     // A menu that cannot be made anew stays in the language it was in.
     if let (Some(icon), Ok(menu)) = (app.tray_by_id(ICON), menu(app, language)) {
         let _ = icon.set_menu(Some(menu));
@@ -387,7 +387,8 @@ pub fn run() {
                 app.handle().plugin(tauri_nspanel::init())?;
             }
             app.manage(Arc::new(QuickPanel::new(PairingStore::open_default()?)));
-            let settings = Arc::new(Settings::open_default(settings::login_item(app.handle())?)?);
+            let settings = Arc::new(Settings::open_default(settings::login_item(app.handle()))?);
+            settings.renew_launch_at_login();
             // The Deck's own way to the same Pairings. What it changes there,
             // the Quick Panel finds the next time it looks.
             let deck = Deck::new(
@@ -395,15 +396,15 @@ pub fn run() {
                 settings.clone(),
                 deck::PAIRING_WAIT,
             );
-            let at_login = std::env::args().any(|said| said == settings::AT_LOGIN);
-            let first_run = deck.opens_at_launch(at_login);
-            let language = settings::spoken(&settings);
+            let launched_at_login = std::env::args().any(|said| said == settings::AT_LOGIN);
+            let opens_deck = deck.opens_at_launch(launched_at_login);
+            let language = settings::interface_language(&settings);
             app.manage(settings);
             app.manage(deck);
             panel::create(app.handle())?;
             deck::create(app.handle())?;
             add_icon(app.handle(), language)?;
-            if first_run {
+            if opens_deck {
                 deck::open(app.handle(), deck::Page::AddMonitor);
             }
             Ok(())

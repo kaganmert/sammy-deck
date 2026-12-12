@@ -83,7 +83,10 @@ export function Deck() {
           if (attempt.is === "paired") {
             await readMonitors();
             setAsked({ monitorId: attempt.monitor.id });
-            setOffered(attempt.offersLaunchAtLogin);
+            // An offer that is still there stays, whatever came after it.
+            if (attempt.offersLaunchAtLogin) {
+              setOffered(true);
+            }
           }
           setEnded(attempt);
         },

@@ -4,18 +4,21 @@
 //! Every test announces on a port of its own, so it sees neither the fake
 //! Monitors of other tests nor the real Monitors on the developer's network.
 
+mod common;
+
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use sammy_deck_core::{
     Address, Deck, Discovery, Found, LanguageChoice, LaunchAtLogin, PairedMonitor, PairingAttempt,
-    PairingStore, Result, SecretsFile, Settings,
+    PairingStore, SecretsFile, Settings,
 };
 use sammy_deck_fake_monitor::{FakeMonitor, Options, unused_mdns_port};
 use tempfile::TempDir;
+
+use crate::common::AtLogin;
 
 const WAIT: Duration = Duration::from_secs(5);
 
@@ -24,22 +27,6 @@ fn address_of(monitor: &FakeMonitor) -> Address {
         host: monitor.host().to_owned(),
         ip_control_port: monitor.ip_control_port(),
         device_info_port: monitor.device_info_port(),
-    }
-}
-
-/// The operating system's side of launch at login, stood in for. Clones share
-/// it, as two launches of the app share the one operating system.
-#[derive(Clone, Default)]
-struct AtLogin(Arc<AtomicBool>);
-
-impl LaunchAtLogin for AtLogin {
-    fn is_on(&self) -> Result<bool> {
-        Ok(self.0.load(Ordering::SeqCst))
-    }
-
-    fn turn(&self, on: bool) -> Result<()> {
-        self.0.store(on, Ordering::SeqCst);
-        Ok(())
     }
 }
 
