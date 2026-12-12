@@ -1,19 +1,22 @@
 import { useEffect, useState } from "react";
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { commands, events } from "@/bindings";
 import type { Monitor, PairingAttempt } from "@/bindings";
 import { words } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { AddMonitor } from "./AddMonitor";
-import { MonitorPage } from "./MonitorPage";
 import { HowItEnded } from "./HowItEnded";
+import { LaunchAtLoginOffer } from "./LaunchAtLoginOffer";
+import { MonitorPage } from "./MonitorPage";
+import { SettingsPage } from "./SettingsPage";
 
-/** The page that is asked for: a Monitor's, by its id, or Add Monitor. */
-type Asked = { monitorId: string } | "addMonitor" | null;
+/** The page that is asked for: a Monitor's, by its id, Add Monitor or Settings. */
+type Asked = { monitorId: string } | "addMonitor" | "settings" | null;
 
 /** Starts a Pairing with the Monitor of that name, and shows how it goes. */
 export type Pair = (name: string, attempt: Promise<PairingAttempt>) => void;
 
-/** The Deck: the paired Monitors and Add Monitor in a sidebar, and the page of the one chosen. */
+/** The Deck: the paired Monitors, Add Monitor and Settings in a sidebar, and the page of the one chosen. */
 export function Deck() {
   const [monitors, setMonitors] = useState<Monitor[]>([]);
   const [problem, setProblem] = useState<string | null>(null);
@@ -27,6 +30,9 @@ export function Deck() {
   // page is shown when it ends: the name of the Monitor whose prompt is up.
   const [pairingWith, setPairingWith] = useState<string | null>(null);
   const [ended, setEnded] = useState<PairingAttempt | null>(null);
+  // Launch at login is offered with the first Pairing made in the app. An
+  // offer that is left unanswered is not made again either.
+  const [offered, setOffered] = useState(false);
 
   function readMonitors() {
     return commands.pairedMonitors().then(
@@ -57,6 +63,11 @@ export function Deck() {
       void readMonitors();
     }
     window.addEventListener("focus", reread);
+    // At a launch with no paired Monitor the window is open before this is
+    // there to be told so.
+    void getCurrentWebviewWindow()
+      .isVisible()
+      .then((visible) => visible && setOpened(true));
     return () => {
       window.removeEventListener("focus", reread);
       void listening.then((stop) => stop());
@@ -72,6 +83,10 @@ export function Deck() {
           if (attempt.is === "paired") {
             await readMonitors();
             setAsked({ monitorId: attempt.monitor.id });
+            // An offer that is still there stays, whatever came after it.
+            if (attempt.offersLaunchAtLogin) {
+              setOffered(true);
+            }
           }
           setEnded(attempt);
         },
@@ -84,12 +99,15 @@ export function Deck() {
     setAsked(asked);
     // What the last Pairing came to has been read by now.
     setEnded(null);
+    setOffered(false);
   }
 
   // A Monitor that was asked for and is no longer paired gives way to the
-  // first one, and with none paired there is only Add Monitor.
+  // first one, and with none paired Add Monitor is where the Deck starts.
   const monitor =
-    asked === "addMonitor" ? null : (monitors.find((monitor) => monitor.id === asked?.monitorId) ?? monitors[0] ?? null);
+    asked === "addMonitor" || asked === "settings"
+      ? null
+      : (monitors.find((monitor) => monitor.id === asked?.monitorId) ?? monitors[0] ?? null);
   const busy = pairingWith !== null;
 
   return (
@@ -101,8 +119,11 @@ export function Deck() {
             {listed.name}
           </SidebarItem>
         ))}
-        <SidebarItem chosen={monitor === null} onClick={() => go("addMonitor")}>
+        <SidebarItem chosen={monitor === null && asked !== "settings"} onClick={() => go("addMonitor")}>
           + {words.addMonitor}
+        </SidebarItem>
+        <SidebarItem className="mt-auto" chosen={asked === "settings"} onClick={() => go("settings")}>
+          {words.settings}
         </SidebarItem>
       </nav>
 
@@ -122,8 +143,11 @@ export function Deck() {
             <HowItEnded attempt={ended} />
           </div>
         )}
+        {offered && <LaunchAtLoginOffer onAnswered={() => setOffered(false)} />}
         {opened &&
-          (monitor ? (
+          (asked === "settings" ? (
+            <SettingsPage />
+          ) : monitor ? (
             <MonitorPage
               key={monitor.id}
               monitor={monitor}
@@ -146,10 +170,12 @@ export function Deck() {
 function SidebarItem({
   chosen,
   onClick,
+  className,
   children,
 }: {
   chosen: boolean;
   onClick: () => void;
+  className?: string;
   children: React.ReactNode;
 }) {
   return (
@@ -158,8 +184,9 @@ function SidebarItem({
       aria-current={chosen ? "page" : undefined}
       onClick={onClick}
       className={cn(
-        "w-full truncate rounded-md px-2 py-1 text-left",
+        "w-full shrink-0 truncate rounded-md px-2 py-1 text-left",
         chosen ? "bg-primary text-white" : "text-foreground hover:bg-muted",
+        className,
       )}
     >
       {children}

@@ -153,6 +153,11 @@ pub enum Error {
     #[error("could not search the local network for Monitors: {0}")]
     Discovery(String),
 
+    /// The operating system would not say, or change, whether SammyDeck
+    /// launches at login.
+    #[error("launch at login could not be read or changed: {0}")]
+    LaunchAtLogin(String),
+
     /// TLS could not be set up.
     #[error("could not set up TLS")]
     Tls(#[from] rustls::Error),

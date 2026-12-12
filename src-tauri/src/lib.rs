@@ -5,20 +5,23 @@
 mod deck;
 mod panel;
 mod placement;
+mod settings;
 
 use std::sync::Arc;
 
-use sammy_deck_core::{Deck, PairingStore, QuickPanel};
+use sammy_deck_core::{Deck, PairingStore, QuickPanel, Settings};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use specta_typescript::Typescript;
-use tauri::menu::{MenuBuilder, MenuItemBuilder};
+use tauri::menu::{Menu, MenuBuilder, MenuItemBuilder};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager};
 use tauri_specta::{Builder, Event, collect_commands, collect_events};
 
 use crate::placement::Area;
+use crate::settings::Language;
 
+const ICON: &str = "sammydeck";
 const OPEN_DECK: &str = "open-deck";
 const QUIT: &str = "quit";
 
@@ -85,44 +88,6 @@ pub struct Card {
 pub enum Slider {
     Brightness,
     Volume,
-}
-
-/// The languages the interface is in.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Type)]
-pub enum Language {
-    #[serde(rename = "en")]
-    English,
-    #[serde(rename = "tr")]
-    Turkish,
-}
-
-/// The icon's menu, the one piece of text the interface does not draw.
-impl Language {
-    fn open_deck(self) -> &'static str {
-        match self {
-            Self::English => "Open Deck",
-            Self::Turkish => "Deck'i Aç",
-        }
-    }
-
-    fn quit(self) -> &'static str {
-        match self {
-            Self::English => "Quit SammyDeck",
-            Self::Turkish => "SammyDeck'ten Çık",
-        }
-    }
-}
-
-impl Language {
-    /// The operating system's language if it is one of the two, or English.
-    fn of_the_system() -> Self {
-        let turkish = sys_locale::get_locale().is_some_and(|locale| locale.starts_with("tr"));
-        if turkish {
-            Self::Turkish
-        } else {
-            Self::English
-        }
-    }
 }
 
 /// What the Quick Panel shows, sent each time an open panel has asked the Monitors.
@@ -281,12 +246,6 @@ fn shown(card: sammy_deck_core::Result<sammy_deck_core::Card>) -> Result<Card, S
     card.map(Card::from).map_err(|problem| problem.to_string())
 }
 
-/// The language the interface is in.
-#[tauri::command]
-fn language() -> Language {
-    Language::of_the_system()
-}
-
 /// Closes the Quick Panel.
 #[tauri::command]
 fn close_panel(app: AppHandle) {
@@ -307,7 +266,6 @@ fn specta_builder() -> Builder<tauri::Wry> {
             mute,
             turn,
             show_input,
-            language,
             close_panel,
             fit_panel,
             deck::open_deck,
@@ -316,9 +274,18 @@ fn specta_builder() -> Builder<tauri::Wry> {
             deck::pair_with,
             deck::pair_at,
             deck::pair_again,
-            deck::forget
+            deck::forget,
+            settings::language,
+            settings::language_choice,
+            settings::choose_language,
+            settings::launches_at_login,
+            settings::launch_at_login
         ])
-        .events(collect_events![PanelShown, deck::DeckOpened])
+        .events(collect_events![
+            PanelShown,
+            deck::DeckOpened,
+            settings::LanguageChanged
+        ])
 }
 
 /// Writes the typed TypeScript client for the commands to `src/bindings.ts`.
@@ -331,24 +298,36 @@ fn export_bindings(builder: &Builder<tauri::Wry>) {
         .expect("failed to export TypeScript bindings");
 }
 
-/// The menu bar or system tray icon: a click opens the Quick Panel, a right
-/// click opens a menu.
-fn add_icon(app: &AppHandle) -> tauri::Result<()> {
-    let language = Language::of_the_system();
+/// The icon's menu, in `language`.
+fn menu(app: &AppHandle, language: Language) -> tauri::Result<Menu<tauri::Wry>> {
     let open_deck = MenuItemBuilder::with_id(OPEN_DECK, language.open_deck()).build(app)?;
     let quit = MenuItemBuilder::with_id(QUIT, language.quit()).build(app)?;
-    let menu = MenuBuilder::new(app)
+    MenuBuilder::new(app)
         .item(&open_deck)
         .separator()
         .item(&quit)
-        .build()?;
+        .build()
+}
+
+/// Puts the icon's menu in `language`.
+fn translate_menu(app: &AppHandle, language: Language) {
+    // A menu that cannot be made anew stays in the language it was in.
+    if let (Some(icon), Ok(menu)) = (app.tray_by_id(ICON), menu(app, language)) {
+        let _ = icon.set_menu(Some(menu));
+    }
+}
+
+/// The menu bar or system tray icon: a click opens the Quick Panel, a right
+/// click opens a menu.
+fn add_icon(app: &AppHandle, language: Language) -> tauri::Result<()> {
+    let menu = menu(app, language)?;
     // macOS recolours a template to suit the menu bar. Elsewhere the mark would
     // be black on whatever the tray is, so the app's own icon stands in.
     #[cfg(target_os = "macos")]
-    let icon = TrayIconBuilder::with_id("sammydeck")
-        .icon_templated(tauri::include_image!("icons/tray.png"));
+    let icon =
+        TrayIconBuilder::with_id(ICON).icon_templated(tauri::include_image!("icons/tray.png"));
     #[cfg(not(target_os = "macos"))]
-    let icon = TrayIconBuilder::with_id("sammydeck").icon(tauri::include_image!("icons/32x32.png"));
+    let icon = TrayIconBuilder::with_id(ICON).icon(tauri::include_image!("icons/32x32.png"));
     icon.tooltip("SammyDeck")
         .menu(&menu)
         .show_menu_on_left_click(false)
@@ -408,12 +387,26 @@ pub fn run() {
                 app.handle().plugin(tauri_nspanel::init())?;
             }
             app.manage(Arc::new(QuickPanel::new(PairingStore::open_default()?)));
+            let settings = Arc::new(Settings::open_default(settings::login_item(app.handle()))?);
+            settings.renew_launch_at_login();
             // The Deck's own way to the same Pairings. What it changes there,
             // the Quick Panel finds the next time it looks.
-            app.manage(Deck::new(PairingStore::open_default()?, deck::PAIRING_WAIT));
+            let deck = Deck::new(
+                PairingStore::open_default()?,
+                settings.clone(),
+                deck::PAIRING_WAIT,
+            );
+            let launched_at_login = std::env::args().any(|said| said == settings::AT_LOGIN);
+            let opens_deck = deck.opens_at_launch(launched_at_login);
+            let language = settings::interface_language(&settings);
+            app.manage(settings);
+            app.manage(deck);
             panel::create(app.handle())?;
             deck::create(app.handle())?;
-            add_icon(app.handle())?;
+            add_icon(app.handle(), language)?;
+            if opens_deck {
+                deck::open(app.handle(), deck::Page::AddMonitor);
+            }
             Ok(())
         })
         .run(tauri::generate_context!())

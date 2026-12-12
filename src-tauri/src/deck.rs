@@ -116,10 +116,12 @@ impl From<sammy_deck_core::Found> for Found {
 
 /// How an attempt at a Pairing ended.
 #[derive(Clone, Debug, Serialize, Type)]
-#[serde(tag = "is", rename_all = "camelCase")]
+#[serde(tag = "is", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum PairingAttempt {
     Paired {
         monitor: Monitor,
+        /// Whether launch at login is offered with it, which happens once.
+        offers_launch_at_login: bool,
     },
     /// Nobody approved the prompt on the Monitor, or somebody declined it.
     NotApproved,
@@ -138,8 +140,12 @@ impl From<sammy_deck_core::PairingAttempt> for PairingAttempt {
     fn from(attempt: sammy_deck_core::PairingAttempt) -> Self {
         use sammy_deck_core::PairingAttempt as Ended;
         match attempt {
-            Ended::Paired(monitor) => Self::Paired {
+            Ended::Paired {
+                monitor,
+                offers_launch_at_login,
+            } => Self::Paired {
                 monitor: monitor.into(),
+                offers_launch_at_login,
             },
             Ended::NotApproved => Self::NotApproved,
             Ended::IpRemoteOff => Self::IpRemoteOff,

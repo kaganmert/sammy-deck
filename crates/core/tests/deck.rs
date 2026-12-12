@@ -4,15 +4,21 @@
 //! Every test announces on a port of its own, so it sees neither the fake
 //! Monitors of other tests nor the real Monitors on the developer's network.
 
+mod common;
+
 use std::io::{Read, Write};
 use std::net::TcpListener;
+use std::sync::Arc;
 use std::time::Duration;
 
 use sammy_deck_core::{
-    Address, Deck, Discovery, Found, PairedMonitor, PairingAttempt, PairingStore, SecretsFile,
+    Address, Deck, Discovery, Found, LanguageChoice, LaunchAtLogin, PairedMonitor, PairingAttempt,
+    PairingStore, SecretsFile, Settings,
 };
 use sammy_deck_fake_monitor::{FakeMonitor, Options, unused_mdns_port};
 use tempfile::TempDir;
+
+use crate::common::AtLogin;
 
 const WAIT: Duration = Duration::from_secs(5);
 
@@ -24,14 +30,39 @@ fn address_of(monitor: &FakeMonitor) -> Address {
     }
 }
 
-/// A Deck that keeps its Pairings in `dir` and looks for Monitors on `mdns_port`.
+/// A Deck that keeps its Pairings and its Settings in `dir` and looks for
+/// Monitors on `mdns_port`.
 fn deck_in(dir: &TempDir, mdns_port: u16) -> Deck {
+    deck_with(dir, mdns_port, AtLogin::default())
+}
+
+fn deck_with(dir: &TempDir, mdns_port: u16, at_login: AtLogin) -> Deck {
     let store = PairingStore::new(
         dir.path(),
         Box::new(SecretsFile::new(dir.path().join("secrets.json"))),
     )
     .with_discovery(Discovery::new().mdns_port(mdns_port));
-    Deck::new(store, WAIT)
+    let settings = Settings::new(dir.path(), Box::new(at_login));
+    Deck::new(store, Arc::new(settings), WAIT)
+}
+
+/// The Monitor a Pairing was made with, which fails the test if none was.
+fn paired(attempt: PairingAttempt) -> PairedMonitor {
+    match attempt {
+        PairingAttempt::Paired { monitor, .. } => monitor,
+        other => panic!("no Pairing was made: {other:?}"),
+    }
+}
+
+/// Whether a Pairing that was made came with the offer of launch at login.
+fn offered(attempt: &PairingAttempt) -> bool {
+    match attempt {
+        PairingAttempt::Paired {
+            offers_launch_at_login,
+            ..
+        } => *offers_launch_at_login,
+        other => panic!("no Pairing was made: {other:?}"),
+    }
 }
 
 /// A Deck that finds nothing on the network.
@@ -116,7 +147,7 @@ async fn pairing_with_a_monitor_adds_it_to_the_monitors_the_deck_lists() {
 
     let listed = deck.monitors().unwrap();
     assert_eq!(names(&listed), vec!["Desk"]);
-    assert_eq!(pairing, PairingAttempt::Paired(listed[0].clone()));
+    assert_eq!(paired(pairing), listed[0]);
 }
 
 #[tokio::test]
@@ -230,7 +261,7 @@ async fn pairing_again_with_a_monitor_that_ended_the_pairing_asks_it_where_it_wa
 
     let listed = deck.monitors().unwrap();
     assert_eq!(names(&listed), vec!["Desk"]);
-    assert_eq!(pairing, PairingAttempt::Paired(listed[0].clone()));
+    assert_eq!(paired(pairing), listed[0]);
     assert!(monitor.is_paired());
 }
 
@@ -270,4 +301,121 @@ async fn forgetting_a_monitor_takes_it_off_the_monitors_the_deck_lists() {
     deck.forget("uuid:desk").unwrap();
 
     assert_eq!(names(&deck.monitors().unwrap()), vec!["Shelf"]);
+}
+
+#[tokio::test]
+async fn the_first_pairing_made_in_the_deck_offers_launch_at_login_and_no_later_one_does() {
+    let desk = FakeMonitor::start(named("Desk", "uuid:desk"))
+        .await
+        .unwrap();
+    let shelf = FakeMonitor::start(named("Shelf", "uuid:shelf"))
+        .await
+        .unwrap();
+    let (_dir, deck) = deck();
+
+    let first = deck.pair_with(address_of(&desk)).await;
+    let second = deck.pair_with(address_of(&shelf)).await;
+    let again = deck.pair_again("uuid:desk").await;
+
+    assert_eq!(
+        (offered(&first), offered(&second), offered(&again)),
+        (true, false, false)
+    );
+}
+
+#[tokio::test]
+async fn launch_at_login_is_not_offered_again_at_a_later_launch() {
+    let desk = FakeMonitor::start(named("Desk", "uuid:desk"))
+        .await
+        .unwrap();
+    let shelf = FakeMonitor::start(named("Shelf", "uuid:shelf"))
+        .await
+        .unwrap();
+    let dir = TempDir::new().unwrap();
+    deck_in(&dir, unused_mdns_port())
+        .pair_with(address_of(&desk))
+        .await;
+
+    let next_launch = deck_in(&dir, unused_mdns_port());
+    let pairing = next_launch.pair_with(address_of(&shelf)).await;
+
+    assert!(!offered(&pairing));
+}
+
+#[tokio::test]
+async fn a_pairing_that_was_not_made_leaves_the_offer_for_the_one_that_is() {
+    let declines = FakeMonitor::start(Options {
+        approves_pairing: false,
+        ..named("Shelf", "uuid:shelf")
+    })
+    .await
+    .unwrap();
+    let desk = FakeMonitor::start(named("Desk", "uuid:desk"))
+        .await
+        .unwrap();
+    let (_dir, deck) = deck();
+
+    let not_made = deck.pair_with(address_of(&declines)).await;
+    let made = deck.pair_with(address_of(&desk)).await;
+
+    assert_eq!(not_made, PairingAttempt::NotApproved);
+    assert!(offered(&made));
+}
+
+#[tokio::test]
+async fn launch_at_login_that_is_on_already_is_not_offered_then_or_later() {
+    let desk = FakeMonitor::start(named("Desk", "uuid:desk"))
+        .await
+        .unwrap();
+    let shelf = FakeMonitor::start(named("Shelf", "uuid:shelf"))
+        .await
+        .unwrap();
+    let dir = TempDir::new().unwrap();
+    let at_login = AtLogin::default();
+    at_login.turn(true).unwrap();
+    let deck = deck_with(&dir, unused_mdns_port(), at_login.clone());
+
+    let first = deck.pair_with(address_of(&desk)).await;
+    at_login.turn(false).unwrap();
+    let second = deck.pair_with(address_of(&shelf)).await;
+
+    assert_eq!((offered(&first), offered(&second)), (false, false));
+}
+
+#[tokio::test]
+async fn at_launch_the_deck_opens_while_no_monitor_is_paired() {
+    let desk = FakeMonitor::start(named("Desk", "uuid:desk"))
+        .await
+        .unwrap();
+    let (_dir, deck) = deck();
+
+    assert!(deck.opens_at_launch(false));
+
+    deck.pair_with(address_of(&desk)).await;
+
+    assert!(!deck.opens_at_launch(false));
+}
+
+#[tokio::test]
+async fn a_launch_at_login_opens_no_window_even_with_no_monitor_paired() {
+    let (_dir, deck) = deck();
+
+    assert!(!deck.opens_at_launch(true));
+}
+
+#[tokio::test]
+async fn choosing_a_language_leaves_the_pairings_as_they_were() {
+    let desk = FakeMonitor::start(named("Desk", "uuid:desk"))
+        .await
+        .unwrap();
+    let dir = TempDir::new().unwrap();
+    let deck = deck_in(&dir, unused_mdns_port());
+    deck.pair_with(address_of(&desk)).await;
+    let before = deck.monitors().unwrap();
+
+    Settings::new(dir.path(), Box::new(AtLogin::default()))
+        .choose_language(LanguageChoice::Turkish)
+        .unwrap();
+
+    assert_eq!(deck.monitors().unwrap(), before);
 }

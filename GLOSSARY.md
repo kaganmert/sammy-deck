@@ -69,3 +69,11 @@ _Avoid_: Popover, tray menu, widget
 **Deck**:
 The full window that shows every Capability of every Monitor.
 _Avoid_: Settings window, dashboard, main window
+
+**Settings**:
+The page of the Deck for what is about SammyDeck itself and not about a Monitor, such as its language. What a Monitor can report or change is a Capability, never a setting.
+_Avoid_: Preferences, options
+
+**Launch at login**:
+SammyDeck starting by itself, without a window, when its user logs in to the computer.
+_Avoid_: Autostart, startup item, run at boot

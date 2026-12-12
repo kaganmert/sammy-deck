@@ -1,13 +1,17 @@
 //! What the Deck shows and does about the Monitors themselves: the ones this
 //! computer is paired with, the ones on the network, pairing and forgetting.
+//! And what follows from them: whether the Deck opens at launch, and the offer
+//! of launch at login after the first Pairing.
 //!
 //! The interface draws what comes out of here and decides nothing itself.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use crate::client::Address;
 use crate::discovery::DiscoveredMonitor;
 use crate::error::{Error, Result};
+use crate::settings::Settings;
 use crate::store::{PairedMonitor, PairingStore};
 
 /// Something found on the network that answers as a Monitor does, as Add
@@ -46,7 +50,13 @@ impl From<DiscoveredMonitor> for Found {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PairingAttempt {
     /// The prompt was approved, and the Monitor is one of the paired ones now.
-    Paired(PairedMonitor),
+    Paired {
+        /// The Monitor the Pairing is with.
+        monitor: PairedMonitor,
+        /// Whether launch at login is offered with it, which happens once:
+        /// with the first Pairing made in the app, unless it is on already.
+        offers_launch_at_login: bool,
+    },
     /// Nobody approved the prompt on the Monitor in time, or somebody declined it.
     NotApproved,
     /// The Monitor is there, and IP Remote is turned off in its network settings.
@@ -61,31 +71,30 @@ pub enum PairingAttempt {
     Problem(String),
 }
 
-impl From<Result<PairedMonitor>> for PairingAttempt {
-    fn from(outcome: Result<PairedMonitor>) -> Self {
-        match outcome {
-            Ok(monitor) => Self::Paired(monitor),
-            Err(Error::PairingDenied) => Self::NotApproved,
-            Err(Error::IpRemoteOff { .. }) => Self::IpRemoteOff,
-            Err(Error::Unreachable { .. }) => Self::NoAnswer,
-            Err(Error::NotAMonitor { .. }) => Self::NotAMonitor,
-            Err(other) => Self::Problem(other.to_string()),
-        }
-    }
-}
-
 /// The Deck's side of the Pairings.
 pub struct Deck {
     store: PairingStore,
+    settings: Arc<Settings>,
     /// How long somebody has to approve the prompt on the Monitor.
     wait: Duration,
 }
 
 impl Deck {
     /// A Deck over the Pairings in `store` that gives somebody `wait` to approve
-    /// a prompt.
-    pub fn new(store: PairingStore, wait: Duration) -> Self {
-        Self { store, wait }
+    /// a prompt, and remembers in `settings` that it offered launch at login.
+    pub fn new(store: PairingStore, settings: Arc<Settings>, wait: Duration) -> Self {
+        Self {
+            store,
+            settings,
+            wait,
+        }
+    }
+
+    /// Whether the Deck opens by itself when the app is launched: with no
+    /// paired Monitor there is nothing else to do with the app than to add
+    /// one. A launch at login opens no window, whatever is paired.
+    pub fn opens_at_launch(&self, launched_at_login: bool) -> bool {
+        !launched_at_login && self.monitors().is_ok_and(|monitors| monitors.is_empty())
     }
 
     /// The Monitors this computer is paired with, by name.
@@ -103,7 +112,7 @@ impl Deck {
     /// approves with its remote. Pairing with a paired Monitor replaces the
     /// Pairing.
     pub async fn pair_with(&self, address: Address) -> PairingAttempt {
-        self.store.pair(address, self.wait).await.into()
+        self.ended(self.store.pair(address, self.wait).await)
     }
 
     /// Pairs with the Monitor at an address somebody typed.
@@ -125,7 +134,22 @@ impl Deck {
         });
         match known {
             Ok(monitor) => self.pair_with(monitor.address).await,
-            Err(problem) => Err(problem).into(),
+            Err(problem) => self.ended(Err(problem)),
+        }
+    }
+
+    /// How an attempt ended, from what came of it.
+    fn ended(&self, outcome: Result<PairedMonitor>) -> PairingAttempt {
+        match outcome {
+            Ok(monitor) => PairingAttempt::Paired {
+                monitor,
+                offers_launch_at_login: self.settings.take_launch_at_login_offer(),
+            },
+            Err(Error::PairingDenied) => PairingAttempt::NotApproved,
+            Err(Error::IpRemoteOff { .. }) => PairingAttempt::IpRemoteOff,
+            Err(Error::Unreachable { .. }) => PairingAttempt::NoAnswer,
+            Err(Error::NotAMonitor { .. }) => PairingAttempt::NotAMonitor,
+            Err(other) => PairingAttempt::Problem(other.to_string()),
         }
     }
 
