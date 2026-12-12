@@ -15,14 +15,14 @@ It uses the Pairings `sammy pair` made. Pairing from the app comes in SYK-07.
 - [ ] SammyDeck shows an icon in the menu bar and none in the Dock. The icon is a simple mark drawn for this issue, not the Tauri default.
 - [ ] A click on the icon opens the Quick Panel under it. A click outside it or Esc closes it. It opens over a full-screen app and does not take the front app's place.
 - [ ] The panel shows one card per paired Monitor, one under the other, with the Monitor's own name and its Brightness on the Monitor's own scale.
-- [ ] Dragging the slider changes the Monitor's Brightness while it is dragged. One request is on its way at a time; when it is answered only the latest position is sent. The slider shows the value the Monitor answered.
+- [x] Dragging the slider changes the Monitor's Brightness while it is dragged. One request is on its way at a time; when it is answered only the latest position is sent. The slider shows the value the Monitor answered.
 - [ ] A Brightness changed elsewhere (the remote, `sammy`) shows in the open panel within a few seconds. While the panel is closed nothing is asked of any Monitor.
 - [ ] With no paired Monitor the panel says so and says how to pair (`sammy pair`, until SYK-07).
 - [ ] The panel is in English or Turkish, following the operating system's language, and follows its light or dark appearance. "Brightness" is not translated.
 - [ ] The look is close to the operating system's own: the system font and accent colour, no palette of its own.
 - [x] What the panel shows and does is covered by automated tests against the fake Monitor.
 - [ ] Verified by hand against a real Monitor.
-- [ ] The user has seen it and what they asked to change is recorded under Comments.
+- [x] The user has seen it and what they asked to change is recorded under Comments.
 
 ## Notes
 
@@ -37,11 +37,12 @@ Developing against a real Monitor from an unsigned build asks for Keychain acces
 
 ## Comments
 
-**Implemented on `feature/SYK-05`. Tried once by the user, against the fake Monitor only.** The session that wrote it could not click a menu bar icon or take a picture of the screen, so every criterion that needs eyes on the running app stays open until the user has said it holds. The one ticked is the one the tests prove.
+**Implemented on `feature/SYK-05`. Tried by the user, against the fake Monitor only.** The session that wrote it could not click a menu bar icon or take a picture of the screen, so every criterion that needs eyes on the running app stays open until the user has said it holds. The one ticked is the one the tests prove.
 
 What the user saw and asked for (2026-12-12, development build, fake Monitor):
 
-- The panel opened and the slider changed the Brightness, but after letting go the number went back to the old value and then, a moment later, to the new one. Cause: letting go of the slider made the interface show the last reading again, which was from before the drag. Fixed in the interface, and in `QuickPanel`, where a reading that was asked for before a change made from the panel no longer replaces what the Monitor answered to that change. Not yet tried again by the user.
+- The panel opened and the slider changed the Brightness, but after letting go the number went back to the old value and then, a moment later, to the new one. Cause: letting go of the slider made the interface show the last reading again, which was from before the drag. Fixed in the interface, and in `QuickPanel`, where a reading that was asked for before a change made from the panel no longer replaces what the Monitor answered to that change. The user tried it again and found the slider right.
+- Nothing else was asked to be changed. The user did not say whether Esc, a click outside, or opening over a full-screen app work, so those boxes stay open and go with SYK-06, which works on the same window.
 
 What stands behind each criterion as of now:
 
