@@ -21,6 +21,8 @@ use serde_json::{Map, Value};
 /// The Monitor could not make sense of the request. Also what it answers when the
 /// access token is missing or unknown.
 pub(crate) const PARSE_ERROR: i64 = -32700;
+/// The Monitor has no method of that name.
+pub(crate) const METHOD_NOT_FOUND: i64 = -32601;
 /// Reported by other projects as the code for a rejected access token.
 pub(crate) const UNAUTHORIZED: i64 = -32010;
 

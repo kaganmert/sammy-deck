@@ -61,6 +61,54 @@ pub enum Error {
         max: u8,
     },
 
+    /// The Monitor has no such Capability. Other models do.
+    #[error("this Monitor does not have {capability}")]
+    MissingCapability {
+        /// The Capability's name.
+        capability: &'static str,
+    },
+
+    /// The Monitor has the Capability but will not report or change it right now.
+    #[error("{capability} is not available on the Monitor right now")]
+    Unavailable {
+        /// The Capability's name.
+        capability: &'static str,
+    },
+
+    /// The Monitor did not accept a value for a Capability it has.
+    #[error("the Monitor did not accept {value} for {capability} (it answered: {message})")]
+    Refused {
+        /// The Capability's name.
+        capability: &'static str,
+        /// The value that was sent.
+        value: String,
+        /// The JSON-RPC error code the Monitor answered with.
+        code: i64,
+        /// The Monitor's own description of the error.
+        message: String,
+    },
+
+    /// The Monitor reports a range at a value outside the scale SammyDeck expects
+    /// for it, so a step from there has nowhere sensible to land. Nothing was sent.
+    #[error(
+        "the Monitor reports {capability} at {value}, outside the {min} to {max} SammyDeck \
+         expects, so it was not moved"
+    )]
+    OffTheScale {
+        /// The Capability's name.
+        capability: &'static str,
+        /// The value the Monitor reported.
+        value: i64,
+        /// The bottom of the expected scale.
+        min: i64,
+        /// The top of the expected scale.
+        max: i64,
+    },
+
+    /// A value that is not one the Capability can have. Nothing was sent.
+    #[error("{0}")]
+    InvalidValue(String),
+
     /// A file under the configuration directory could not be read or written.
     #[error("could not read or write {path}")]
     Storage {

@@ -2,12 +2,14 @@
 
 use std::io::{self, Write};
 use std::process::ExitCode;
-use std::str::FromStr;
 use std::time::Duration;
 
 use anyhow::{Result, anyhow, bail};
-use clap::{Parser, Subcommand};
-use sammy_deck_core::{Address, Brightness, DiscoveredMonitor, Error, PairedMonitor, PairingStore};
+use clap::{Arg, ArgMatches, CommandFactory, FromArgMatches, Parser, Subcommand};
+use sammy_deck_core::{
+    Address, Capability, Change, DiscoveredMonitor, Error, Kind, PairedClient, PairedMonitor,
+    PairingStore, Reading, Value as Setpoint,
+};
 use serde_json::{Value, json};
 
 /// How long the prompt on the Monitor's screen is given to be approved.
@@ -16,6 +18,11 @@ const PAIRING_WAIT: Duration = Duration::from_secs(90);
 const NOTHING_FOUND_ADVICE: &str = "A Monitor has to be switched on and on the same network as \
     this computer. If yours is, the network may be blocking discovery: pair by address with \
     sammy pair <HOST>";
+/// The arguments of the command each Capability gets.
+const CHANGE: &str = "change";
+const TO: &str = "to";
+const MONITOR: &str = "monitor";
+const MONITOR_HELP: &str = "Only this Monitor: part of its name, or its id. Default: all of them";
 
 #[derive(Parser)]
 #[command(
@@ -58,47 +65,104 @@ enum Command {
         /// Part of the Monitor's name, or its id
         monitor: String,
     },
-    /// Show Brightness, or change it
+    /// Find out which Capabilities a Monitor has
     ///
-    /// Brightness is on the Monitor's own scale of 0 to 50, the number its
-    /// on-screen menu shows.
-    Brightness {
-        /// A value to set (20), or a number of steps to move (+5, -5)
-        #[arg(allow_negative_numbers = true)]
-        change: Option<BrightnessChange>,
+    /// Asks the Monitor, without changing anything on it, and remembers the
+    /// answer. Lists the command for each Capability and what it takes.
+    Probe {
+        /// Only this Monitor: part of its name, or its id. Default: all of them
+        #[arg(short, long)]
+        monitor: Option<String>,
+    },
+    /// Show what every Capability of a Monitor is at
+    Status {
         /// Only this Monitor: part of its name, or its id. Default: all of them
         #[arg(short, long)]
         monitor: Option<String>,
     },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum BrightnessChange {
-    Set(Brightness),
-    Step(i64),
+/// The whole command line: the commands above, and one for each Capability.
+///
+/// The Capability commands are kept out of the list of commands, which they
+/// would bury, and listed together underneath it.
+fn command() -> clap::Command {
+    let keys: Vec<&str> = Capability::all()
+        .iter()
+        .map(|capability| capability.key)
+        .collect();
+    let listed = keys
+        .chunks(5)
+        .map(|row| format!("  {}", row.join(", ")))
+        .collect::<Vec<_>>()
+        .join("\n");
+    Capability::all()
+        .iter()
+        .fold(Cli::command(), |command, capability| {
+            command.subcommand(capability_command(capability).hide(true))
+        })
+        .after_help(format!(
+            "Capabilities:\n  sammy <CAPABILITY> [CHANGE]  Show a Capability, or change it\n\n\
+             {listed}\n\n  A Monitor has some of these: sammy probe lists the ones yours has."
+        ))
 }
 
-impl FromStr for BrightnessChange {
-    type Err = String;
-
-    fn from_str(text: &str) -> Result<Self, Self::Err> {
-        let number: i64 = text
-            .parse()
-            .map_err(|_| "expected a number such as 20, +5 or -5".to_owned())?;
-        if text.starts_with(['+', '-']) {
-            Ok(Self::Step(number))
-        } else {
-            Brightness::new(number)
-                .map(Self::Set)
-                .map_err(|error| error.to_string())
-        }
-    }
+/// `sammy <capability> [CHANGE]`: shows the Capability, or changes it.
+fn capability_command(capability: &'static Capability) -> clap::Command {
+    let name = capability.name;
+    let (takes, about) = match capability.kind {
+        Kind::Range { min, max } => (
+            if min < 0 {
+                "A value to set (2), or a number of steps to move (+1, -1). For a negative value: --to -2"
+            } else {
+                "A value to set (20), or a number of steps to move (+5, -5)"
+            },
+            format!(
+                "{name} is on the Monitor's own scale of {min} to {max}, the number its \
+                 on-screen menu shows."
+            ),
+        ),
+        Kind::Switch { .. } => ("on or off", format!("{name} is on or off.")),
+        Kind::Choice { .. } => (
+            "The value to set, in the Monitor's own words",
+            format!(
+                "{name} is one of a set of words that the Monitor does not list. \
+                 `sammy probe` shows the ones known so far; any other word is passed \
+                 on for the Monitor to accept or refuse."
+            ),
+        ),
+    };
+    clap::Command::new(capability.key)
+        .about(format!("Show {name}, or change it"))
+        .long_about(format!("Show {name}, or change it\n\n{about}"))
+        .arg(
+            Arg::new(CHANGE)
+                .value_name("CHANGE")
+                .help(takes)
+                .allow_negative_numbers(true)
+                .value_parser(move |text: &str| capability.change_from(text)),
+        )
+        .arg(
+            Arg::new(TO)
+                .long("to")
+                .value_name("VALUE")
+                .help("The value to set, also where a sign would mean steps: --to -2")
+                .allow_negative_numbers(true)
+                .conflicts_with(CHANGE)
+                .value_parser(move |text: &str| capability.value_from(text)),
+        )
+        .arg(
+            Arg::new(MONITOR)
+                .short('m')
+                .long("monitor")
+                .value_name("MONITOR")
+                .help(MONITOR_HELP),
+        )
 }
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
-    let cli = Cli::parse();
-    match run(cli).await {
+    match run(command().get_matches()).await {
         Ok(code) => code,
         Err(error) => {
             eprintln!("sammy: {error:#}");
@@ -107,8 +171,25 @@ async fn main() -> ExitCode {
     }
 }
 
-async fn run(cli: Cli) -> Result<ExitCode> {
+async fn run(arguments: ArgMatches) -> Result<ExitCode> {
     let store = PairingStore::open_default()?;
+    if let Some((key, arguments)) = arguments.subcommand()
+        && let Some(capability) = Capability::named(key)
+    {
+        let change = arguments
+            .get_one::<Setpoint>(TO)
+            .map(|value| Change::To(value.clone()))
+            .or_else(|| arguments.get_one::<Change>(CHANGE).cloned());
+        return show_or_change(
+            &store,
+            capability,
+            change.as_ref(),
+            arguments.get_one::<String>(MONITOR).map(String::as_str),
+            arguments.get_flag("json"),
+        )
+        .await;
+    }
+    let cli = Cli::from_arg_matches(&arguments)?;
     match cli.command {
         Command::Pair {
             host,
@@ -128,9 +209,8 @@ async fn run(cli: Cli) -> Result<ExitCode> {
         Command::Discover => discover(&store, cli.json).await,
         Command::List => list(&store, cli.json),
         Command::Forget { monitor } => forget(&store, &monitor, cli.json),
-        Command::Brightness { change, monitor } => {
-            brightness(&store, change, monitor.as_deref(), cli.json).await
-        }
+        Command::Probe { monitor } => probe(&store, monitor.as_deref(), cli.json).await,
+        Command::Status { monitor } => status(&store, monitor.as_deref(), cli.json).await,
     }
 }
 
@@ -276,68 +356,252 @@ fn forget(store: &PairingStore, query: &str, as_json: bool) -> Result<ExitCode> 
     Ok(ExitCode::SUCCESS)
 }
 
-async fn brightness(
+/// Shows a Capability of each Monitor, or changes it.
+async fn show_or_change(
     store: &PairingStore,
-    change: Option<BrightnessChange>,
+    capability: &'static Capability,
+    change: Option<&Change>,
     query: Option<&str>,
     as_json: bool,
 ) -> Result<ExitCode> {
     let monitors = selected(store.monitors()?, query)?;
-    let mut reports = Vec::new();
-    let mut failed = false;
-    for monitor in &monitors {
-        // One Monitor failing (switched off, say) must not stop the others.
-        match brightness_of(store, monitor, change).await {
-            Ok(value) => {
-                if as_json {
-                    reports.push(
-                        json!({"monitor": monitor.name, "id": monitor.id, "brightness": value.value()}),
-                    );
+    let outcomes = on_each(store, &monitors, async |monitor, client| {
+        let Some(change) = change else {
+            return client.read(capability).await.map_err(Into::into);
+        };
+        match client.change(capability, change).await {
+            Ok(value) => Ok(Reading::Value(value)),
+            // The Monitor will not list what it accepts, so say what is known.
+            Err(error @ Error::Refused { .. }) => {
+                let known = store.known_values(&monitor.id, capability)?;
+                if known.is_empty() {
+                    Err(error.into())
                 } else {
-                    println!("{}: {value}", monitor.name);
+                    Err(anyhow!("{error}. Known values: {}", known.join(", ")))
                 }
             }
+            Err(error) => Err(error.into()),
+        }
+    })
+    .await;
+    Ok(reported(
+        &monitors,
+        outcomes,
+        as_json,
+        |monitor, reading| format!("{}: {}", monitor.name, shown(reading)),
+        |reading| json!({ capability.key: as_json_value(reading) }),
+    ))
+}
+
+/// Shows what every Capability of each Monitor is at.
+async fn status(store: &PairingStore, query: Option<&str>, as_json: bool) -> Result<ExitCode> {
+    let monitors = selected(store.monitors()?, query)?;
+    let outcomes = on_each(store, &monitors, async |_, client| {
+        client.status().await.map_err(Into::into)
+    })
+    .await;
+    Ok(reported(
+        &monitors,
+        outcomes,
+        as_json,
+        |monitor, readings| {
+            let rows = readings
+                .iter()
+                .map(|(capability, reading)| (capability.name.to_owned(), shown(reading)));
+            format!("{}\n{}", monitor.name, table(rows))
+        },
+        |readings| {
+            let capabilities: serde_json::Map<String, Value> = readings
+                .iter()
+                .map(|(capability, reading)| (capability.key.to_owned(), as_json_value(reading)))
+                .collect();
+            json!({ "capabilities": capabilities })
+        },
+    ))
+}
+
+/// A Capability a Monitor turned out to have, with whether it reports it right
+/// now and, for a choice, the values to offer.
+struct Probed {
+    capability: &'static Capability,
+    available: bool,
+    values: Vec<String>,
+}
+
+/// Asks each Monitor which Capabilities it has and lists them.
+async fn probe(store: &PairingStore, query: Option<&str>, as_json: bool) -> Result<ExitCode> {
+    let monitors = selected(store.monitors()?, query)?;
+    let outcomes = on_each(store, &monitors, async |monitor, client| {
+        let mut probed = Vec::new();
+        for (capability, reading) in client.probe().await? {
+            probed.push(Probed {
+                capability,
+                available: reading != Reading::Unavailable,
+                values: store.known_values(&monitor.id, capability)?,
+            });
+        }
+        anyhow::Ok(probed)
+    })
+    .await;
+    Ok(reported(
+        &monitors,
+        outcomes,
+        as_json,
+        |monitor, probed| {
+            let rows = probed.iter().map(|probed| {
+                (
+                    format!("sammy {}", probed.capability.key),
+                    format!("{}, {}", probed.capability.name, probed.takes()),
+                )
+            });
+            format!(
+                "{} has {} Capabilities:\n{}",
+                monitor.name,
+                probed.len(),
+                table(rows)
+            )
+        },
+        |probed| json!({ "capabilities": probed.iter().map(Probed::as_json).collect::<Vec<_>>() }),
+    ))
+}
+
+impl Probed {
+    /// What the Capability's command takes, in a few words.
+    fn takes(&self) -> String {
+        if !self.available {
+            return "unavailable right now".to_owned();
+        }
+        match self.capability.kind {
+            Kind::Range { min, max } => format!("{min} to {max}"),
+            Kind::Switch { .. } => "on or off".to_owned(),
+            Kind::Choice { .. } if self.values.is_empty() => "no values known yet".to_owned(),
+            Kind::Choice { .. } => format!("such as {}", self.values.join(", ")),
+        }
+    }
+
+    fn as_json(&self) -> Value {
+        let mut described = json!({
+            "key": self.capability.key,
+            "name": self.capability.name,
+            "available": self.available,
+        });
+        match self.capability.kind {
+            Kind::Range { min, max } => {
+                described["kind"] = json!("range");
+                described["min"] = json!(min);
+                described["max"] = json!(max);
+            }
+            Kind::Switch { .. } => described["kind"] = json!("switch"),
+            Kind::Choice { .. } => {
+                described["kind"] = json!("choice");
+                described["values"] = json!(self.values);
+            }
+        }
+        described
+    }
+}
+
+/// Runs `action` on each Monitor in turn. One Monitor failing (switched off,
+/// say) does not stop the others.
+async fn on_each<T>(
+    store: &PairingStore,
+    monitors: &[PairedMonitor],
+    action: impl AsyncFn(&PairedMonitor, &PairedClient<'_>) -> Result<T>,
+) -> Vec<Result<T>> {
+    let mut outcomes = Vec::new();
+    for monitor in monitors {
+        let outcome = match store.open(monitor) {
+            Ok(client) => action(monitor, &client)
+                .await
+                .map_err(|error| with_advice(error, &client.address().host)),
+            Err(error) => Err(with_advice(error.into(), &monitor.address.host)),
+        };
+        outcomes.push(outcome);
+    }
+    outcomes
+}
+
+/// `error` with how to pair again, if a new Pairing is the only way out of it.
+/// `host` is where the Monitor is now, which may not be its recorded address.
+fn with_advice(error: anyhow::Error, host: &str) -> anyhow::Error {
+    match error.downcast_ref::<Error>() {
+        Some(Error::PairingRejected | Error::MissingToken | Error::CertificateMismatch) => {
+            anyhow!("{error}. Pair again: sammy pair {host}")
+        }
+        _ => error,
+    }
+}
+
+/// Prints what each Monitor answered: `text` of it, or as JSON the Monitor's
+/// name and id with the fields of `fields`. Failures go to standard error, or
+/// into the JSON. The exit code says whether every Monitor answered.
+fn reported<T>(
+    monitors: &[PairedMonitor],
+    outcomes: Vec<Result<T>>,
+    as_json: bool,
+    text: impl Fn(&PairedMonitor, &T) -> String,
+    fields: impl Fn(&T) -> Value,
+) -> ExitCode {
+    let mut reports = Vec::new();
+    let mut failed = false;
+    for (monitor, outcome) in monitors.iter().zip(outcomes) {
+        let mut report = json!({"monitor": monitor.name, "id": monitor.id});
+        match outcome {
+            Ok(answer) if as_json => {
+                if let (Some(report), Value::Object(fields)) =
+                    (report.as_object_mut(), fields(&answer))
+                {
+                    report.extend(fields);
+                }
+            }
+            Ok(answer) => println!("{}", text(monitor, &answer)),
             Err(error) => {
                 failed = true;
                 if as_json {
-                    reports.push(
-                        json!({"monitor": monitor.name, "id": monitor.id, "error": format!("{error:#}")}),
-                    );
+                    report["error"] = json!(format!("{error:#}"));
                 } else {
                     eprintln!("{}: {error:#}", monitor.name);
                 }
             }
         }
+        reports.push(report);
     }
     if as_json {
         println!("{}", Value::Array(reports));
     }
-    Ok(if failed {
+    if failed {
         ExitCode::FAILURE
     } else {
         ExitCode::SUCCESS
-    })
+    }
 }
 
-async fn brightness_of(
-    store: &PairingStore,
-    monitor: &PairedMonitor,
-    change: Option<BrightnessChange>,
-) -> Result<Brightness> {
-    let client = store.open(monitor)?;
-    let value = match change {
-        None => client.brightness().await,
-        Some(BrightnessChange::Set(value)) => client.set_brightness(value).await,
-        Some(BrightnessChange::Step(delta)) => client.step_brightness(delta).await,
-    };
-    value.map_err(|error| match error {
-        // The only way out of these is a new Pairing, so say how. The address is
-        // the one the Monitor is at now, which may not be the recorded one.
-        Error::PairingRejected | Error::MissingToken | Error::CertificateMismatch => {
-            anyhow!("{error}. Pair again: sammy pair {}", client.address().host)
-        }
-        other => other.into(),
-    })
+/// Two columns, indented, the second lined up.
+fn table(rows: impl Iterator<Item = (String, String)>) -> String {
+    let rows: Vec<(String, String)> = rows.collect();
+    let width = rows.iter().map(|(label, _)| label.len()).max().unwrap_or(0);
+    rows.iter()
+        .map(|(label, value)| format!("  {label:<width$}  {value}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn shown(reading: &Reading) -> String {
+    match reading {
+        Reading::Value(value) => value.to_string(),
+        Reading::Unavailable => "unavailable".to_owned(),
+        Reading::Unrecognized(answer) => answer.clone(),
+    }
+}
+
+fn as_json_value(reading: &Reading) -> Value {
+    match reading {
+        Reading::Value(Setpoint::Number(number)) => json!(number),
+        Reading::Value(Setpoint::Switch(on)) => json!(on),
+        Reading::Value(Setpoint::Choice(word)) => json!(word),
+        Reading::Unavailable => Value::Null,
+        Reading::Unrecognized(answer) => json!(answer),
+    }
 }
 
 /// The Monitors `query` refers to: all of them without a query, otherwise those
@@ -400,38 +664,6 @@ mod tests {
             monitor("uuid:1", "27\" ViewFinity S9 Upright"),
             monitor("uuid:2", "27\" ViewFinity S9 - Desk"),
         ]
-    }
-
-    #[test]
-    fn a_bare_number_sets_brightness() {
-        assert_eq!(
-            "20".parse(),
-            Ok(BrightnessChange::Set(Brightness::new(20).unwrap()))
-        );
-    }
-
-    #[test]
-    fn a_signed_number_steps_brightness() {
-        assert_eq!(
-            ("+5".parse(), "-5".parse()),
-            (
-                Ok(BrightnessChange::Step(5)),
-                Ok(BrightnessChange::Step(-5))
-            )
-        );
-    }
-
-    #[test]
-    fn a_value_above_the_scale_is_refused_before_reaching_the_monitor() {
-        assert_eq!(
-            "51".parse::<BrightnessChange>(),
-            Err("Brightness must be between 0 and 50, got 51".to_owned())
-        );
-    }
-
-    #[test]
-    fn something_that_is_not_a_number_is_refused() {
-        assert!("bright".parse::<BrightnessChange>().is_err());
     }
 
     #[test]

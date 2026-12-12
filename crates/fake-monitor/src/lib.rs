@@ -23,10 +23,21 @@
 //!   from the same computer. Whether a pairing from a different computer ends it
 //!   too is not known; the fake assumes it does;
 //! - `id` comes back as a string;
-//! - a value written as a string is accepted and echoed back as a string.
+//! - a value written as a string is accepted and echoed back as a string;
+//! - a method that does not exist is answered with "Method not found", one that
+//!   exists but will not answer right now with "Server error", and one that
+//!   needs a parameter it did not get with "Invalid params".
 //!
-//! What a real Monitor answers when the pairing prompt is declined has not been
-//! observed. The fake answers with a server error.
+//! It has the methods that answered on the S9, starting from the values the S9
+//! reported: see [`observed_capabilities`].
+//!
+//! Not observed on a real Monitor, and made up here:
+//!
+//! - what it answers when the pairing prompt is declined (a server error);
+//! - which values it accepts when written to. Only Brightness was ever written
+//!   on the S9. The ranges are the ones Samsung's menus are known to use, and
+//!   the lists of words are invented so that a refusal can be tested;
+//! - what it answers to a value it does not accept (a server error).
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -46,11 +57,145 @@ use tokio::net::TcpListener;
 use tokio::task::{JoinHandle, JoinSet};
 use tokio_rustls::TlsAcceptor;
 
-const MAX_BRIGHTNESS: i64 = 50;
 const MAX_REQUEST_HEAD: usize = 64 * 1024;
 const PARSE_ERROR: (i64, &str) = (-32700, "Parse error");
 const METHOD_NOT_FOUND: (i64, &str) = (-32601, "Method not found");
 const SERVER_ERROR: (i64, &str) = (-32002, "Server error");
+const INVALID_PARAMS: (i64, &str) = (-32602, "Invalid params");
+
+/// Methods the S9 has but answered with a server error when read.
+const REFUSING_METHODS: &[&str] = &[
+    "colorToneControl",
+    "colorSpaceControl",
+    "localDimmingControl",
+    "peakBrightnessControl",
+    "filmModeControl",
+    "artModeControl",
+    "directChannelControl",
+];
+
+/// Methods the S9 has but that need a parameter to do anything.
+const METHODS_NEEDING_PARAMETERS: &[&str] = &[
+    "remoteKeyControl",
+    "volumeUpDnControl",
+    "channelUpDnControl",
+];
+
+/// What a Capability of the fake can be written to.
+#[derive(Debug)]
+enum Accepts {
+    Range(i64, i64),
+    OneOf(&'static [&'static str]),
+}
+
+/// One thing the monitor reports and lets be changed.
+#[derive(Debug)]
+struct FakeCapability {
+    method: &'static str,
+    field: &'static str,
+    value: Value,
+    accepts: Accepts,
+}
+
+/// The Capabilities that answered on a ViewFinity S9, with the values it reported.
+fn observed_capabilities(brightness: u8) -> Vec<FakeCapability> {
+    let range = |method, field, value: i64, min, max| FakeCapability {
+        method,
+        field,
+        value: json!(value),
+        accepts: Accepts::Range(min, max),
+    };
+    let words = |method, field, value: &str, accepted| FakeCapability {
+        method,
+        field,
+        value: json!(value),
+        accepts: Accepts::OneOf(accepted),
+    };
+    vec![
+        range(
+            "backlightControl",
+            "backlight",
+            i64::from(brightness),
+            0,
+            50,
+        ),
+        range("contrastControl", "contrast", 50, 0, 50),
+        range("brightnessControl", "brightness", 0, -5, 5),
+        range("sharpnessControl", "sharpness", 10, 0, 20),
+        range("colorControl", "color", 25, 0, 50),
+        range("tintControl", "tint", 0, -15, 15),
+        words(
+            "pictureModeControl",
+            "pictureMode",
+            "Gen_327714",
+            &["Gen_327714", "Gen_327715", "Gen_327716"],
+        ),
+        words(
+            "pictureSizeControl",
+            "pictureSize",
+            "16:9",
+            &["16:9", "4:3", "Custom"],
+        ),
+        words("gameModeControl", "gameMode", "Off", &["Off", "On", "Auto"]),
+        words(
+            "contrastEnhancerControl",
+            "contrastEnhancer",
+            "Off",
+            &["Off", "Low", "High"],
+        ),
+        words(
+            "autoMotionPlusControl",
+            "autoMotionPlus",
+            "Off",
+            &["Off", "Auto", "Custom"],
+        ),
+        words(
+            "digitalCleanViewControl",
+            "digitalCleanView",
+            "Off",
+            &["Off", "Auto", "Low"],
+        ),
+        words(
+            "brightnessOptimizationControl",
+            "brightnessOptimization",
+            "Off",
+            &["Off", "On"],
+        ),
+        words(
+            "motionLightingControl",
+            "motionLighting",
+            "Off",
+            &["Off", "On"],
+        ),
+        words(
+            "autoPowerOffControl",
+            "autoPowerOff",
+            "4H",
+            &["Off", "4H", "6H", "8H"],
+        ),
+        range("directVolumeControl", "volume", 15, 0, 100),
+        words("muteControl", "mute", "muteOff", &["muteOn", "muteOff"]),
+        words(
+            "soundModeControl",
+            "soundMode",
+            "Standard",
+            &["Standard", "Adaptive", "Amplify"],
+        ),
+        words(
+            "speakerSelectControl",
+            "speakerSelect",
+            "Internal",
+            &["Internal", "External"],
+        ),
+        words(
+            "inputSourceControl",
+            "inputSource",
+            "Display Port",
+            &["Display Port", "HDMI1", "HDMI2"],
+        ),
+        words("powerControl", "power", "powerOn", &["powerOn", "powerOff"]),
+    ]
+}
 const BAD_REQUEST: &[u8] = b"HTTP/1.1 400 Bad Request\r\nContent-Type: text/xml; charset=\"utf-8\"\r\nContent-Length: 0\r\n\r\n";
 
 /// An mDNS port for one test to announce and search on, so that it sees neither
@@ -98,6 +243,8 @@ pub struct Options {
     /// Take another monitor's with [`FakeMonitor::certificate`] to model
     /// monitors that all ship with the same one.
     pub certificate: Option<Certificate>,
+    /// Methods this monitor does not have, though the S9 does: another model.
+    pub missing: Vec<String>,
 }
 
 impl Default for Options {
@@ -112,6 +259,7 @@ impl Default for Options {
             device_info_port: 0,
             mdns_port: None,
             certificate: None,
+            missing: Vec::new(),
         }
     }
 }
@@ -119,7 +267,7 @@ impl Default for Options {
 #[derive(Debug)]
 struct Inner {
     options: Options,
-    brightness: i64,
+    capabilities: Vec<FakeCapability>,
     /// The one access token currently honoured.
     token: Option<String>,
     pairings_granted: usize,
@@ -156,7 +304,7 @@ impl FakeMonitor {
         let (ip_control_port, device_info_port) =
             (options.ip_control_port, options.device_info_port);
         let inner = Arc::new(Mutex::new(Inner {
-            brightness: i64::from(options.brightness),
+            capabilities: observed_capabilities(options.brightness),
             options,
             token: None,
             pairings_granted: 0,
@@ -203,12 +351,51 @@ impl FakeMonitor {
 
     /// The monitor's current Brightness.
     pub fn brightness(&self) -> u8 {
-        u8::try_from(self.lock().brightness).unwrap_or_default()
+        self.reported("backlight")
+            .as_u64()
+            .and_then(|value| u8::try_from(value).ok())
+            .unwrap_or_default()
+    }
+
+    /// What the monitor currently reports for the field of that name, such as
+    /// `contrast` or `pictureMode`. Null for a field it does not have.
+    pub fn reported(&self, field: &str) -> Value {
+        self.lock()
+            .capabilities
+            .iter()
+            .find(|capability| capability.field == field)
+            .map_or(Value::Null, |capability| capability.value.clone())
+    }
+
+    /// Everything the monitor currently reports, by field.
+    pub fn everything_reported(&self) -> Value {
+        let inner = self.lock();
+        Value::Object(
+            inner
+                .capabilities
+                .iter()
+                .map(|capability| (capability.field.to_owned(), capability.value.clone()))
+                .collect(),
+        )
     }
 
     /// Changes Brightness behind SammyDeck's back, as the remote control would.
     pub fn set_brightness(&self, brightness: u8) {
-        self.lock().brightness = i64::from(brightness);
+        self.set_reported("backlight", json!(brightness));
+    }
+
+    /// Makes the monitor report `value` for the field of that name from now on,
+    /// whether or not it would accept that value when written to. This is how a
+    /// test stands in for a model that answers differently from the S9.
+    pub fn set_reported(&self, field: &str, value: Value) {
+        let mut inner = self.lock();
+        if let Some(capability) = inner
+            .capabilities
+            .iter_mut()
+            .find(|capability| capability.field == field)
+        {
+            capability.value = value;
+        }
     }
 
     /// Makes the monitor stop honouring the access token it handed out.
@@ -590,28 +777,58 @@ fn answer(inner: &mut Inner, body: &[u8]) -> Value {
         return bare_error(PARSE_ERROR);
     }
 
-    match method {
-        "backlightControl" => backlight(inner, &id, params),
-        _ => error(&id, METHOD_NOT_FOUND),
+    if inner
+        .options
+        .missing
+        .iter()
+        .any(|missing| missing == method)
+    {
+        return error(&id, METHOD_NOT_FOUND);
     }
+    if let Some(capability) = inner
+        .capabilities
+        .iter_mut()
+        .find(|capability| capability.method == method)
+    {
+        return read_or_write(capability, &id, params);
+    }
+    if REFUSING_METHODS.contains(&method) {
+        return error(&id, SERVER_ERROR);
+    }
+    if METHODS_NEEDING_PARAMETERS.contains(&method) {
+        return error(&id, INVALID_PARAMS);
+    }
+    error(&id, METHOD_NOT_FOUND)
 }
 
-fn backlight(inner: &mut Inner, id: &str, params: &Map<String, Value>) -> Value {
-    let Some(requested) = params.get("backlight") else {
-        return result(id, json!({ "backlight": inner.brightness }));
+/// Reports a capability, or changes it when the request carries its field.
+fn read_or_write(capability: &mut FakeCapability, id: &str, params: &Map<String, Value>) -> Value {
+    let Some(requested) = params.get(capability.field) else {
+        return result(id, json!({ capability.field: capability.value }));
     };
-    let value = match requested {
-        Value::Number(number) => number.as_i64(),
-        Value::String(text) => text.parse().ok(),
-        _ => None,
-    };
-    match value {
-        Some(value) if (0..=MAX_BRIGHTNESS).contains(&value) => {
-            inner.brightness = value;
-            // Echoed in the form it was written in.
-            result(id, json!({ "backlight": requested }))
+    let accepted = match capability.accepts {
+        Accepts::Range(min, max) => {
+            let number = match requested {
+                Value::Number(number) => number.as_i64(),
+                Value::String(text) => text.parse().ok(),
+                _ => None,
+            };
+            number
+                .filter(|number| (min..=max).contains(number))
+                .map(Value::from)
         }
-        _ => error(id, SERVER_ERROR),
+        Accepts::OneOf(words) => requested
+            .as_str()
+            .filter(|word| words.contains(word))
+            .map(Value::from),
+    };
+    match accepted {
+        Some(value) => {
+            capability.value = value;
+            // Echoed in the form it was written in.
+            result(id, json!({ capability.field: requested }))
+        }
+        None => error(id, SERVER_ERROR),
     }
 }
 
