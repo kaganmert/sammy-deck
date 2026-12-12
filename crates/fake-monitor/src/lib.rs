@@ -287,6 +287,8 @@ struct Inner {
     written: Vec<(String, Value)>,
     /// How long the monitor takes over each IP Control request.
     answering_time: Duration,
+    /// Methods the monitor has and refuses for now.
+    refusing: Vec<String>,
 }
 
 type Shared = Arc<Mutex<Inner>>;
@@ -327,6 +329,7 @@ impl FakeMonitor {
             fields_beyond_the_token: Vec::new(),
             written: Vec::new(),
             answering_time: Duration::ZERO,
+            refusing: Vec::new(),
         }));
         let listening =
             Listening::start(&inner, &certificate, ip_control_port, device_info_port).await?;
@@ -414,6 +417,13 @@ impl FakeMonitor {
         {
             capability.value = value;
         }
+    }
+
+    /// Makes the monitor refuse a method it has from now on, read or written,
+    /// the way the S9 refuses some of its methods depending on what it is
+    /// showing.
+    pub fn refuse(&self, method: &str) {
+        self.lock().refusing.push(method.to_owned());
     }
 
     /// Makes the monitor stop honouring the access token it handed out.
@@ -842,6 +852,9 @@ fn answer(inner: &mut Inner, body: &[u8]) -> Value {
         .any(|missing| missing == method)
     {
         return error(&id, METHOD_NOT_FOUND);
+    }
+    if inner.refusing.iter().any(|refused| refused == method) {
+        return error(&id, SERVER_ERROR);
     }
     if let Some(capability) = inner
         .capabilities

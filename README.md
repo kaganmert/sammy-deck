@@ -10,7 +10,7 @@ SammyDeck is not affiliated with Samsung.
 
 Early. What works today is the `sammy` command: finding monitors on the network, pairing, and reading or changing what a monitor reports (Brightness, picture, sound, input, power). It has been tried on one model, a ViewFinity S9 (LS27C902), where everything was read and Brightness, volume, mute and power were changed.
 
-The desktop app has its first piece: an icon in the macOS menu bar that opens the Quick Panel, with a Brightness slider for each paired monitor. It has no way to pair yet, so pair with `sammy pair` first. `.scratch/local-monitor-control/spec.md` describes where this is going.
+The desktop app has its first piece: an icon in the macOS menu bar that opens the Quick Panel, with a card for each paired monitor: Brightness, volume and mute, the input it is showing, and power. It has no way to pair yet, so pair with `sammy pair` first. `.scratch/local-monitor-control/spec.md` describes where this is going.
 
 ## The `sammy` command
 
@@ -165,9 +165,9 @@ The app honours the same variables, so with the fake monitor running and paired 
 SAMMY_DECK_CONFIG_DIR=/tmp/sammy-dev SAMMY_DECK_SECRETS=file pnpm tauri dev
 ```
 
-Click the icon in the menu bar. Dragging the slider changes the fake monitor's Brightness, and `sammy brightness 10` in the other terminal shows up in the open panel within a few seconds.
+Click the icon in the menu bar. Dragging a slider changes the fake monitor, and `sammy brightness 10` in the other terminal shows up in the open panel within a few seconds. `sammy power off` there makes the card say Off; stopping the fake monitor makes it say Unreachable.
 
-To work on how the Quick Panel looks without the app at all, run `pnpm dev` and open `http://localhost:1420/preview.html` in a browser. A stand-in answers for the Rust side. `?show=none`, `?show=silent`, `?show=unreadable` and `?show=asking` show the panel's other states, and `&in=tr` shows them in Turkish.
+To work on how the Quick Panel looks without the app at all, run `pnpm dev` and open `http://localhost:1420/preview.html` in a browser. A stand-in answers for the Rust side. `?show=off`, `unreachable`, `ended`, `problem`, `partly`, `greyed`, `asking`, `none` and `unreadable` show the panel's other states, and `&in=tr` shows them in Turkish.
 
 ## Adding a command
 

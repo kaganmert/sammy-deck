@@ -29,6 +29,75 @@ pub struct Level {
     pub max: i64,
 }
 
+/// The Input a Monitor is showing, and the ones there are to choose from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Inputs {
+    /// The Input the Monitor is showing.
+    pub showing: String,
+    /// The Inputs to choose from, the one showing included: every Input the
+    /// Monitor has itself reported, once it has reported more than one. A
+    /// Monitor does not list its Inputs, so until then there is nothing to
+    /// choose from, and there may always be more than these.
+    pub choices: Vec<String>,
+}
+
+/// What a card has for one Capability.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Control<T> {
+    /// Nothing: the Monitor does not have the Capability.
+    Missing,
+    /// A control that cannot be used: the Capability is Unavailable.
+    Unavailable,
+    /// A control at what the Monitor reported.
+    At(T),
+}
+
+impl<T> Control<T> {
+    /// The control for what `understood` makes of the value, which is
+    /// Unavailable if that is nothing.
+    fn understood_as<U>(self, understood: impl FnOnce(T) -> Option<U>) -> Control<U> {
+        match self {
+            Self::Missing => Control::Missing,
+            Self::Unavailable => Control::Unavailable,
+            Self::At(value) => understood(value).map_or(Control::Unavailable, Control::At),
+        }
+    }
+}
+
+/// What the card of a Monitor that is on has.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Controls {
+    /// The Monitor's Brightness.
+    pub brightness: Control<Level>,
+    /// The Monitor's volume.
+    pub volume: Control<Level>,
+    /// Whether the Monitor's sound is muted.
+    pub mute: Control<bool>,
+    /// The Input the Monitor is showing.
+    pub input: Control<Inputs>,
+    /// What turns the Monitor off. It has no value to show: a Monitor with
+    /// this card is on.
+    pub power: Control<()>,
+}
+
+/// What a card shows of its Monitor.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum State {
+    /// Nothing yet: the Monitor is being asked for the first time.
+    #[default]
+    Asking,
+    /// The Monitor is on.
+    On(Controls),
+    /// The Monitor is Off, and can be turned on.
+    Off,
+    /// The Monitor is Unreachable.
+    Unreachable,
+    /// The Monitor has ended the Pairing.
+    PairingEnded,
+    /// The Monitor could not be asked, for the reason given.
+    Problem(String),
+}
+
 /// What the Quick Panel shows for one Monitor.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Card {
@@ -36,11 +105,34 @@ pub struct Card {
     pub monitor_id: String,
     /// The Monitor's own name.
     pub name: String,
-    /// The Monitor's Brightness, or nothing if it did not say.
-    pub brightness: Option<Level>,
-    /// Whether the Monitor is being asked for the first time, so that nothing
-    /// is known of it yet.
-    pub asking: bool,
+    /// What is shown of the Monitor.
+    pub state: State,
+}
+
+/// A range that has a slider on the card.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Slider {
+    /// The Monitor's Brightness.
+    Brightness,
+    /// The Monitor's volume.
+    Volume,
+}
+
+impl Slider {
+    fn range(self) -> &'static Capability {
+        match self {
+            Self::Brightness => Capability::brightness(),
+            Self::Volume => Capability::volume(),
+        }
+    }
+
+    /// This slider's control among `controls`.
+    fn control_in(self, controls: &mut Controls) -> &mut Control<Level> {
+        match self {
+            Self::Brightness => &mut controls.brightness,
+            Self::Volume => &mut controls.volume,
+        }
+    }
 }
 
 /// One time the panel was opened. See [`QuickPanel::open`].
@@ -63,18 +155,25 @@ pub struct QuickPanel {
 #[derive(Default)]
 struct Known {
     /// Held while a change is on its way to the Monitor, so there is one at a time.
-    turn: tokio::sync::Mutex<()>,
-    /// Counts the positions the slider was moved to. The highest is the latest.
-    positions: AtomicU64,
-    brightness: Mutex<KnownBrightness>,
+    changing: tokio::sync::Mutex<()>,
+    /// Counts the positions each slider was moved to. The highest is the latest.
+    brightness_positions: AtomicU64,
+    volume_positions: AtomicU64,
+    shown: Mutex<Shown>,
 }
 
-#[derive(Clone, Copy, Default)]
-struct KnownBrightness {
-    /// Where it stands, or nothing if the Monitor did not say when last asked.
-    level: Option<Level>,
-    /// Whether the Monitor has answered, or failed to, at least once.
-    asked: bool,
+impl Known {
+    fn positions(&self, slider: Slider) -> &AtomicU64 {
+        match slider {
+            Slider::Brightness => &self.brightness_positions,
+            Slider::Volume => &self.volume_positions,
+        }
+    }
+}
+
+#[derive(Default)]
+struct Shown {
+    state: State,
     /// Counts the changes made from the panel that the Monitor answered.
     changes: u64,
 }
@@ -152,19 +251,24 @@ impl QuickPanel {
         }
     }
 
-    /// Moves a Monitor's Brightness to where its slider was dragged, and tells
+    /// Moves a range of a Monitor to where its slider was dragged, and tells
     /// what the Monitor answered.
     ///
     /// A slider is dragged through many positions faster than a Monitor
     /// answers. One change is on its way at a time, and a position that a
     /// later one has taken the place of by the time its turn comes is not sent
     /// at all: that is the `None`.
-    pub async fn slide_brightness(&self, monitor_id: &str, position: i64) -> Result<Option<Level>> {
-        let range = Capability::brightness();
+    pub async fn slide(
+        &self,
+        monitor_id: &str,
+        slider: Slider,
+        position: i64,
+    ) -> Result<Option<Level>> {
+        let range = slider.range();
         let known = self.known(monitor_id);
-        let this = known.positions.fetch_add(1, Ordering::SeqCst) + 1;
-        let _turn = known.turn.lock().await;
-        if known.positions.load(Ordering::SeqCst) != this {
+        let this = known.positions(slider).fetch_add(1, Ordering::SeqCst) + 1;
+        let _changing = known.changing.lock().await;
+        if known.positions(slider).load(Ordering::SeqCst) != this {
             return Ok(None);
         }
         let monitor = self.monitor(monitor_id)?;
@@ -173,12 +277,64 @@ impl QuickPanel {
             .open(&monitor)?
             .change(range, &Change::To(Value::Number(position)))
             .await?;
-        let answered = level(&answered, range);
-        let mut brightness = lock(&known.brightness);
-        brightness.level = answered;
-        brightness.asked = true;
-        brightness.changes += 1;
+        let answered = level(answered, range);
+        let mut shown = lock(&known.shown);
+        if let (State::On(controls), Some(level)) = (&mut shown.state, answered) {
+            *slider.control_in(controls) = Control::At(level);
+            shown.changes += 1;
+        }
         Ok(answered)
+    }
+
+    /// Mutes a Monitor's sound, or lets it sound again, and tells what its
+    /// card shows then.
+    pub async fn mute(&self, monitor_id: &str, muted: bool) -> Result<Card> {
+        self.change(monitor_id, Capability::mute(), Value::Switch(muted))
+            .await
+    }
+
+    /// Turns a Monitor on, or off, and tells what its card shows then.
+    ///
+    /// A Monitor that was turned on may go on saying it is Off for a moment.
+    /// Its card then stays as it is until the open panel asks again.
+    pub async fn turn(&self, monitor_id: &str, on: bool) -> Result<Card> {
+        self.change(monitor_id, Capability::power(), Value::Switch(on))
+            .await
+    }
+
+    /// Makes a Monitor show another Input, and tells what its card shows then.
+    /// The card offers the Inputs the Monitor has reported; one it has not is
+    /// sent all the same, and it is the Monitor that refuses it.
+    pub async fn show_input(&self, monitor_id: &str, input: &str) -> Result<Card> {
+        self.change(
+            monitor_id,
+            Capability::input(),
+            Value::Choice(input.to_owned()),
+        )
+        .await
+    }
+
+    /// Changes a Capability of a Monitor and asks the Monitor what its card
+    /// shows then, since one change can bring others: a Monitor that was
+    /// turned on has its controls again.
+    async fn change(
+        &self,
+        monitor_id: &str,
+        capability: &Capability,
+        value: Value,
+    ) -> Result<Card> {
+        let known = self.known(monitor_id);
+        let monitor = self.monitor(monitor_id)?;
+        {
+            let _changing = known.changing.lock().await;
+            self.store
+                .open(&monitor)?
+                .change(capability, &Change::To(value))
+                .await?;
+            lock(&known.shown).changes += 1;
+        }
+        self.ask(&monitor).await;
+        Ok(self.card_of(&monitor))
     }
 
     /// Asks every paired Monitor what its card shows, and waits for them all.
@@ -193,40 +349,78 @@ impl QuickPanel {
     fn cards_of(&self, monitors: &[PairedMonitor]) -> Vec<Card> {
         monitors
             .iter()
-            .map(|monitor| {
-                let brightness = *lock(&self.known(&monitor.id).brightness);
-                Card {
-                    monitor_id: monitor.id.clone(),
-                    name: monitor.name.clone(),
-                    brightness: brightness.level,
-                    asking: !brightness.asked,
-                }
-            })
+            .map(|monitor| self.card_of(monitor))
             .collect()
     }
 
-    /// Asks a Monitor where its Brightness stands and remembers what it said.
-    async fn ask(&self, monitor: &PairedMonitor) {
-        let known = self.known(&monitor.id);
-        let changes_before = lock(&known.brightness).changes;
-        // A Monitor that cannot be asked shows no Brightness, like one that
-        // has none to tell.
-        let answered = self.brightness_of(monitor).await.unwrap_or_default();
-        let mut brightness = lock(&known.brightness);
-        brightness.asked = true;
-        // What the Monitor answered to a change made here in the meantime is
-        // newer than what it was read to be.
-        if brightness.changes == changes_before {
-            brightness.level = answered;
+    fn card_of(&self, monitor: &PairedMonitor) -> Card {
+        Card {
+            monitor_id: monitor.id.clone(),
+            name: monitor.name.clone(),
+            state: lock(&self.known(&monitor.id).shown).state.clone(),
         }
     }
 
-    async fn brightness_of(&self, monitor: &PairedMonitor) -> Result<Option<Level>> {
-        let range = Capability::brightness();
-        Ok(match self.store.open(monitor)?.read(range).await? {
-            Reading::Value(value) => level(&value, range),
-            Reading::Unavailable | Reading::Unrecognized(_) => None,
-        })
+    /// Asks a Monitor what its card shows and remembers what it said.
+    async fn ask(&self, monitor: &PairedMonitor) {
+        let known = self.known(&monitor.id);
+        let changes_before = lock(&known.shown).changes;
+        let state = match self.state_of(monitor).await {
+            Ok(state) => state,
+            Err(Error::Unreachable { .. }) => State::Unreachable,
+            Err(Error::PairingRejected) => State::PairingEnded,
+            Err(other) => State::Problem(other.to_string()),
+        };
+        let mut shown = lock(&known.shown);
+        // What the Monitor answered to a change made here in the meantime is
+        // newer than what it was read to be.
+        if shown.changes == changes_before {
+            shown.state = state;
+        }
+    }
+
+    async fn state_of(&self, monitor: &PairedMonitor) -> Result<State> {
+        let client = self.store.open(monitor)?;
+        let power = control(client.read(Capability::power()).await)?;
+        if power == Control::At(Value::Switch(false)) {
+            return Ok(State::Off);
+        }
+        let brightness = Capability::brightness();
+        let volume = Capability::volume();
+        let input = Capability::input();
+        Ok(State::On(Controls {
+            brightness: control(client.read(brightness).await)?
+                .understood_as(|value| level(value, brightness)),
+            volume: control(client.read(volume).await)?.understood_as(|value| level(value, volume)),
+            mute: control(client.read(Capability::mute()).await)?.understood_as(
+                |value| match value {
+                    Value::Switch(muted) => Some(muted),
+                    _ => None,
+                },
+            ),
+            input: {
+                let showing = control(client.read(input).await)?;
+                // Looked up after the reading, which is what makes an Input
+                // known. If what was learned cannot be read, there is nothing
+                // to choose from, and the card is none the worse.
+                let reported = self
+                    .store
+                    .seen_values(&monitor.id, input)
+                    .unwrap_or_default();
+                showing.understood_as(|value| match value {
+                    Value::Choice(showing) => Some(Inputs {
+                        choices: if reported.len() > 1 && reported.contains(&showing) {
+                            reported
+                        } else {
+                            Vec::new()
+                        },
+                        showing,
+                    }),
+                    _ => None,
+                })
+            },
+            power: power.understood_as(|_| Some(())),
+        }))
     }
 
     fn known(&self, monitor_id: &str) -> Arc<Known> {
@@ -245,18 +439,25 @@ impl QuickPanel {
     }
 }
 
+/// What a card has for a Capability that was read: a control, unless the
+/// Monitor does not have the Capability.
+fn control(read: Result<Reading>) -> Result<Control<Value>> {
+    match read {
+        Ok(Reading::Value(value)) => Ok(Control::At(value)),
+        Ok(Reading::Unavailable | Reading::Unrecognized(_)) => Ok(Control::Unavailable),
+        Err(Error::MissingCapability { .. }) => Ok(Control::Missing),
+        Err(other) => Err(other),
+    }
+}
+
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// `value` as a level of `range`, if it is one.
-fn level(value: &Value, range: &Capability) -> Option<Level> {
+fn level(value: Value, range: &Capability) -> Option<Level> {
     match (value, range.kind) {
-        (Value::Number(value), Kind::Range { min, max }) => Some(Level {
-            value: *value,
-            min,
-            max,
-        }),
+        (Value::Number(value), Kind::Range { min, max }) => Some(Level { value, min, max }),
         _ => None,
     }
 }

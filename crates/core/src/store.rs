@@ -341,7 +341,11 @@ impl PairingStore {
 
     /// The values a paired Monitor has itself been seen to hold or accept for a
     /// choice. Unlike the ones SammyDeck ships with, their spelling is confirmed.
-    fn seen_values(&self, monitor_id: &str, capability: &Capability) -> Result<Vec<String>> {
+    pub(crate) fn seen_values(
+        &self,
+        monitor_id: &str,
+        capability: &Capability,
+    ) -> Result<Vec<String>> {
         Ok(self
             .learned()?
             .remove(monitor_id)

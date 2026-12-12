@@ -8,12 +8,12 @@ mod placement;
 use std::sync::Arc;
 
 use sammy_deck_core::{PairingStore, QuickPanel};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use specta::Type;
 use specta_typescript::Typescript;
 use tauri::menu::{MenuBuilder, MenuItemBuilder};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Manager};
 use tauri_specta::{Builder, Event, collect_commands, collect_events};
 
 use crate::placement::Area;
@@ -28,16 +28,61 @@ pub struct Level {
     max: i32,
 }
 
+/// The Input a Monitor is showing, and the ones there are to choose from,
+/// which is none until the Monitor has reported more than one.
+#[derive(Clone, Debug, Serialize, Type)]
+pub struct Inputs {
+    showing: String,
+    choices: Vec<String>,
+}
+
+/// What a card has for one Capability. Nothing if the Monitor does not have
+/// it; a control without a value if it is Unavailable.
+#[derive(Clone, Debug, Serialize, Type)]
+pub struct Control<T> {
+    exists: bool,
+    value: Option<T>,
+}
+
+/// What a card shows of its Monitor.
+#[derive(Clone, Debug, Serialize, Type)]
+#[serde(tag = "is", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum State {
+    /// Nothing yet: the Monitor is being asked for the first time.
+    Asking,
+    On {
+        brightness: Control<Level>,
+        volume: Control<Level>,
+        mute: Control<bool>,
+        input: Control<Inputs>,
+        /// What turns the Monitor off. Its value says nothing more than that
+        /// the Monitor is on.
+        power: Control<bool>,
+    },
+    Off,
+    Unreachable,
+    PairingEnded,
+    /// The Monitor could not be asked, for the reason given.
+    Problem {
+        reason: String,
+    },
+}
+
 /// What the Quick Panel shows for one Monitor.
 #[derive(Clone, Debug, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct Card {
     monitor_id: String,
     name: String,
-    /// Nothing if the Monitor did not say.
-    brightness: Option<Level>,
-    /// Whether the Monitor is being asked for the first time.
-    asking: bool,
+    state: State,
+}
+
+/// A range that has a slider on the card.
+#[derive(Clone, Copy, Debug, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum Slider {
+    Brightness,
+    Volume,
 }
 
 /// The languages the interface is in.
@@ -85,13 +130,70 @@ fn clamped(value: i64) -> i32 {
     i32::try_from(value).unwrap_or(if value < 0 { i32::MIN } else { i32::MAX })
 }
 
+impl From<sammy_deck_core::Inputs> for Inputs {
+    fn from(inputs: sammy_deck_core::Inputs) -> Self {
+        Self {
+            showing: inputs.showing,
+            choices: inputs.choices,
+        }
+    }
+}
+
+impl<T> Control<T> {
+    /// The control the interface is told of, with its value put the way the
+    /// interface takes it.
+    fn of<C>(control: sammy_deck_core::Control<C>, told: impl FnOnce(C) -> T) -> Self {
+        match control {
+            sammy_deck_core::Control::Missing => Self {
+                exists: false,
+                value: None,
+            },
+            sammy_deck_core::Control::Unavailable => Self {
+                exists: true,
+                value: None,
+            },
+            sammy_deck_core::Control::At(value) => Self {
+                exists: true,
+                value: Some(told(value)),
+            },
+        }
+    }
+}
+
+impl From<sammy_deck_core::State> for State {
+    fn from(state: sammy_deck_core::State) -> Self {
+        match state {
+            sammy_deck_core::State::Asking => Self::Asking,
+            sammy_deck_core::State::On(controls) => Self::On {
+                brightness: Control::of(controls.brightness, Level::from),
+                volume: Control::of(controls.volume, Level::from),
+                mute: Control::of(controls.mute, |muted| muted),
+                input: Control::of(controls.input, Inputs::from),
+                power: Control::of(controls.power, |()| true),
+            },
+            sammy_deck_core::State::Off => Self::Off,
+            sammy_deck_core::State::Unreachable => Self::Unreachable,
+            sammy_deck_core::State::PairingEnded => Self::PairingEnded,
+            sammy_deck_core::State::Problem(reason) => Self::Problem { reason },
+        }
+    }
+}
+
 impl From<sammy_deck_core::Card> for Card {
     fn from(card: sammy_deck_core::Card) -> Self {
         Self {
             monitor_id: card.monitor_id,
             name: card.name,
-            brightness: card.brightness.map(Level::from),
-            asking: card.asking,
+            state: State::from(card.state),
+        }
+    }
+}
+
+impl From<Slider> for sammy_deck_core::Slider {
+    fn from(slider: Slider) -> Self {
+        match slider {
+            Slider::Brightness => Self::Brightness,
+            Slider::Volume => Self::Volume,
         }
     }
 }
@@ -111,20 +213,53 @@ impl From<sammy_deck_core::Result<Vec<sammy_deck_core::Card>>> for PanelShown {
     }
 }
 
-/// Moves a Monitor's Brightness to where its slider was dragged. Answers with
+/// The Quick Panel, as a command is handed it.
+type Panel<'a> = tauri::State<'a, Arc<QuickPanel>>;
+
+/// Moves a range of a Monitor to where its slider was dragged. Answers with
 /// what the Monitor reported, or nothing when a later position took this one's
 /// place before it was sent.
 #[tauri::command]
-async fn slide_brightness(
-    quick_panel: State<'_, Arc<QuickPanel>>,
+async fn slide(
+    quick_panel: Panel<'_>,
     monitor_id: String,
+    slider: Slider,
     position: i32,
 ) -> Result<Option<Level>, String> {
     quick_panel
-        .slide_brightness(&monitor_id, i64::from(position))
+        .slide(&monitor_id, slider.into(), i64::from(position))
         .await
         .map(|answered| answered.map(Level::from))
         .map_err(|problem| problem.to_string())
+}
+
+/// Mutes a Monitor's sound, or lets it sound again. Answers with what the
+/// Monitor's card shows then.
+#[tauri::command]
+async fn mute(quick_panel: Panel<'_>, monitor_id: String, muted: bool) -> Result<Card, String> {
+    shown(quick_panel.mute(&monitor_id, muted).await)
+}
+
+/// Turns a Monitor on, or off. Answers with what the Monitor's card shows then.
+#[tauri::command]
+async fn turn(quick_panel: Panel<'_>, monitor_id: String, on: bool) -> Result<Card, String> {
+    shown(quick_panel.turn(&monitor_id, on).await)
+}
+
+/// Makes a Monitor show another Input. Answers with what the Monitor's card
+/// shows then.
+#[tauri::command]
+async fn show_input(
+    quick_panel: Panel<'_>,
+    monitor_id: String,
+    input: String,
+) -> Result<Card, String> {
+    shown(quick_panel.show_input(&monitor_id, &input).await)
+}
+
+/// A card as the interface is told of it, or why there is none.
+fn shown(card: sammy_deck_core::Result<sammy_deck_core::Card>) -> Result<Card, String> {
+    card.map(Card::from).map_err(|problem| problem.to_string())
 }
 
 /// The language the interface is in.
@@ -149,7 +284,10 @@ fn fit_panel(app: AppHandle, height: f64) {
 fn specta_builder() -> Builder<tauri::Wry> {
     Builder::<tauri::Wry>::new()
         .commands(collect_commands![
-            slide_brightness,
+            slide,
+            mute,
+            turn,
+            show_input,
             language,
             close_panel,
             fit_panel
