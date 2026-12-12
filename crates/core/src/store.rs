@@ -442,6 +442,11 @@ pub struct PairedClient<'store> {
 }
 
 impl PairedClient<'_> {
+    /// The Pairing this client was opened for.
+    pub(crate) fn monitor(&self) -> &PairedMonitor {
+        &self.monitor
+    }
+
     /// Where the Monitor is reached. This changes when a call finds that the
     /// Monitor has moved.
     pub fn address(&self) -> Address {
@@ -641,7 +646,11 @@ impl PairedClient<'_> {
 
     /// Calls a method on the Monitor, wherever the Monitor is now: if it is not
     /// at the address it was last reached at, it is looked for and tried there.
-    async fn call(&self, method: &str, change: Option<(&str, Json)>) -> Result<Map<String, Json>> {
+    pub(crate) async fn call(
+        &self,
+        method: &str,
+        change: Option<(&str, Json)>,
+    ) -> Result<Map<String, Json>> {
         let first = self
             .client()
             .call_paired(method, &self.token, change.clone())

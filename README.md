@@ -46,12 +46,44 @@ SammyDeck calls each thing a monitor can report or change a Capability, and keep
 
 How much of this has been confirmed on a real monitor, a ViewFinity S9:
 
-- 21 Capabilities reported a value. Five more (`color-tone`, `color-space`, `local-dimming`, `peak-brightness`, `film-mode`) only ever answered that they are unavailable.
+- 22 Capabilities have reported a value. Four more (`color-tone`, `local-dimming`, `peak-brightness`, `film-mode`) only ever answered that they are unavailable. `color-space` has done both, at different moments.
 - Only Brightness has been changed, and only its range of 0 to 50 is confirmed.
 - The other ranges, and the words `sammy` offers before it has learned any, are the ones Samsung's menus use. If your monitor reports a value outside one of these ranges, `sammy` shows it and declines to step it.
-- Some names are guesses: `shadow-detail` (the protocol only calls it `brightness`), `sound-output`, and the five that were unavailable.
+- Some names are guesses: `shadow-detail` (the protocol only calls it `brightness`), `sound-output`, `color-space`, and the four that were unavailable.
 
 If a command is refused, or a range or a name is wrong on your monitor, that is worth an issue.
+
+### Tell the project about your monitor
+
+SammyDeck has been run against one model. If yours is another, a probe report tells the project what it has:
+
+```sh
+sammy probe --report      # what your monitor answers to everything SammyDeck knows to ask
+sammy probe --explore     # the same, and it also tries names nobody has documented yet
+```
+
+Neither changes anything on the monitor, and neither sends anything anywhere: the report is printed in your terminal and that is all. To share it, paste it into a [new probe report issue](https://github.com/kaganmert/sammy-deck/issues/new?template=probe-report.yml).
+
+The report is made to be safe to post. It holds the model code (which names the product, not your unit), the names of the methods, and for each one whether your monitor has it and what kind of answer it gave: `{"backlight": number}`, never the number. Nothing your monitor answered with is in it, so neither is its name, id, serial number, address, MAC address, network name or access token. It looks like this:
+
+```text
+SammyDeck probe report
+SammyDeck: 0.1.0
+Model: LS27C902PAUXUF
+
+Known methods:
+  backlightControl   {"backlight": number}
+  colorToneControl   error -32002
+  ...
+
+Explored: 6 of 53 other method names exist:
+  artModeControl     error -32002
+  ...
+```
+
+It is short, so read it before you post it. The one thing SammyDeck cannot rule out is a monitor that uses a value as the *name* of a field in an answer nobody has seen yet; names that do not look like field names are replaced by `<field>`, and a plain word would get through.
+
+`--explore` calls each name the same way a Capability is read: with the access token and nothing else. On every known method that reads a value or is refused. The list only holds names of things a monitor has or is, never of things it does, but what an undocumented method does with such a call cannot be known before it is tried. `--report` asks for nothing beyond what `sammy probe` already does.
 
 ## Security
 

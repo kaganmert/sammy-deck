@@ -1,0 +1,28 @@
+name: Probe report
+description: Tell the project what your monitor answers, so SammyDeck can support it better
+title: "Probe report: <model>"
+labels: ["needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you. SammyDeck has been run against few models, and a report from yours tells the project which Capabilities it has.
+
+        Run `sammy probe --report` (or `sammy probe --explore`, which also looks for things nobody has documented yet) and paste what it prints below. Neither changes anything on your monitor.
+
+        The report holds the model code and what kind of answer your monitor gave to each method. It does not hold the answers themselves, nor the monitor's name, id, address or anything else that says whose it is. It is short: please read it before you post it.
+  - type: textarea
+    id: report
+    attributes:
+      label: Report
+      description: What `sammy probe --report` or `sammy probe --explore` printed.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: notes
+    attributes:
+      label: Anything else
+      description: For example a command that was refused, a range that is wrong, or a name that differs from your monitor's menu.
+    validations:
+      required: false

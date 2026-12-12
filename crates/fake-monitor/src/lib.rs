@@ -72,6 +72,7 @@ const REFUSING_METHODS: &[&str] = &[
     "filmModeControl",
     "artModeControl",
     "directChannelControl",
+    "colorBoosterControl",
 ];
 
 /// Methods the S9 has but that need a parameter to do anything.
@@ -245,6 +246,9 @@ pub struct Options {
     pub certificate: Option<Certificate>,
     /// Methods this monitor does not have, though the S9 does: another model.
     pub missing: Vec<String>,
+    /// Methods this monitor has, though the S9 does not, each with what it
+    /// answers when read: another model again.
+    pub also_answers: Vec<(String, Value)>,
 }
 
 impl Default for Options {
@@ -260,6 +264,7 @@ impl Default for Options {
             mdns_port: None,
             certificate: None,
             missing: Vec::new(),
+            also_answers: Vec::new(),
         }
     }
 }
@@ -791,6 +796,14 @@ fn answer(inner: &mut Inner, body: &[u8]) -> Value {
         .find(|capability| capability.method == method)
     {
         return read_or_write(capability, &id, params);
+    }
+    if let Some((_, answer)) = inner
+        .options
+        .also_answers
+        .iter()
+        .find(|(also, _)| also == method)
+    {
+        return result(&id, answer.clone());
     }
     if REFUSING_METHODS.contains(&method) {
         return error(&id, SERVER_ERROR);
