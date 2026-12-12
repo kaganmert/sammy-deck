@@ -1,14 +1,125 @@
-use specta_typescript::Typescript;
-use tauri_specta::{Builder, collect_commands};
+//! The SammyDeck app: an icon in the menu bar or system tray that opens the
+//! Quick Panel. Everything that decides something is in `sammy_deck_core`; this
+//! crate puts it on the desktop and passes commands on.
 
-#[tauri::command]
-fn greet(name: String) -> String {
-    sammy_deck_core::greet(&name)
+mod panel;
+mod placement;
+
+use std::sync::Arc;
+
+use sammy_deck_core::{PairingStore, QuickPanel};
+use serde::Serialize;
+use specta::Type;
+use specta_typescript::Typescript;
+use tauri::menu::{MenuBuilder, MenuItemBuilder};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Manager, State};
+use tauri_specta::{Builder, Event, collect_commands, collect_events};
+
+use crate::placement::Area;
+
+const QUIT: &str = "quit";
+
+/// Where a range stands, with the two ends of its scale.
+#[derive(Clone, Debug, Serialize, Type)]
+pub struct Level {
+    value: i32,
+    min: i32,
+    max: i32,
 }
 
-/// Every command exposed to the frontend. Register new commands here.
+/// What the Quick Panel shows for one Monitor.
+#[derive(Clone, Debug, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct Card {
+    monitor_id: String,
+    name: String,
+    /// Nothing if the Monitor did not say.
+    brightness: Option<Level>,
+}
+
+/// What the Quick Panel shows, sent each time an open panel has asked the Monitors.
+#[derive(Clone, Debug, Serialize, Type, Event)]
+pub struct PanelShown {
+    cards: Vec<Card>,
+    /// Why there are no cards, when that is because the Pairings could not be read.
+    problem: Option<String>,
+}
+
+impl From<sammy_deck_core::Level> for Level {
+    fn from(level: sammy_deck_core::Level) -> Self {
+        Self {
+            value: clamped(level.value),
+            min: clamped(level.min),
+            max: clamped(level.max),
+        }
+    }
+}
+
+/// Every scale a Monitor has fits many times over; this only spares the
+/// interface numbers JavaScript cannot hold.
+fn clamped(value: i64) -> i32 {
+    i32::try_from(value).unwrap_or(if value < 0 { i32::MIN } else { i32::MAX })
+}
+
+impl From<sammy_deck_core::Card> for Card {
+    fn from(card: sammy_deck_core::Card) -> Self {
+        Self {
+            monitor_id: card.monitor_id,
+            name: card.name,
+            brightness: card.brightness.map(Level::from),
+        }
+    }
+}
+
+impl From<sammy_deck_core::Result<Vec<sammy_deck_core::Card>>> for PanelShown {
+    fn from(cards: sammy_deck_core::Result<Vec<sammy_deck_core::Card>>) -> Self {
+        match cards {
+            Ok(cards) => Self {
+                cards: cards.into_iter().map(Card::from).collect(),
+                problem: None,
+            },
+            Err(problem) => Self {
+                cards: Vec::new(),
+                problem: Some(problem.to_string()),
+            },
+        }
+    }
+}
+
+/// Moves a Monitor's Brightness to where its slider was dragged. Answers with
+/// what the Monitor reported, or nothing when a later position took this one's
+/// place before it was sent.
+#[tauri::command]
+async fn slide_brightness(
+    quick_panel: State<'_, Arc<QuickPanel>>,
+    monitor_id: String,
+    position: i32,
+) -> Result<Option<Level>, String> {
+    quick_panel
+        .slide_brightness(&monitor_id, i64::from(position))
+        .await
+        .map(|answered| answered.map(Level::from))
+        .map_err(|problem| problem.to_string())
+}
+
+/// Closes the Quick Panel.
+#[tauri::command]
+fn close_panel(app: AppHandle) {
+    panel::close(&app);
+}
+
+/// Makes the Quick Panel's window as tall as its content, in logical pixels.
+#[tauri::command]
+fn fit_panel(app: AppHandle, height: f64) {
+    panel::fit(&app, height);
+}
+
+/// Every command and event exposed to the frontend. Register new ones here.
 fn specta_builder() -> Builder<tauri::Wry> {
-    Builder::<tauri::Wry>::new().commands(collect_commands![greet])
+    Builder::<tauri::Wry>::new()
+        .commands(collect_commands![slide_brightness, close_panel, fit_panel])
+        .events(collect_events![PanelShown])
 }
 
 /// Writes the typed TypeScript client for the commands to `src/bindings.ts`.
@@ -19,6 +130,68 @@ fn export_bindings(builder: &Builder<tauri::Wry>) {
             concat!(env!("CARGO_MANIFEST_DIR"), "/../src/bindings.ts"),
         )
         .expect("failed to export TypeScript bindings");
+}
+
+/// The menu bar or system tray icon: a click opens the Quick Panel, a right
+/// click opens a menu.
+fn add_icon(app: &AppHandle) -> tauri::Result<()> {
+    let quit = MenuItemBuilder::with_id(QUIT, quit_label()).build(app)?;
+    let menu = MenuBuilder::new(app).item(&quit).build()?;
+    // macOS recolours a template to suit the menu bar. Elsewhere the mark would
+    // be black on whatever the tray is, so the app's own icon stands in.
+    #[cfg(target_os = "macos")]
+    let icon = TrayIconBuilder::with_id("sammydeck")
+        .icon_templated(tauri::include_image!("icons/tray.png"));
+    #[cfg(not(target_os = "macos"))]
+    let icon = TrayIconBuilder::with_id("sammydeck").icon(tauri::include_image!("icons/32x32.png"));
+    icon.tooltip("SammyDeck")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| {
+            if event.id() == QUIT {
+                app.exit(0);
+            }
+        })
+        .on_tray_icon_event(|icon, event| {
+            if let TrayIconEvent::Click {
+                rect,
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Down,
+                ..
+            } = event
+            {
+                let app = icon.app_handle();
+                let scale = app
+                    .primary_monitor()
+                    .ok()
+                    .flatten()
+                    .map_or(1.0, |display| display.scale_factor());
+                let position = rect.position.to_physical::<f64>(scale);
+                let size = rect.size.to_physical::<f64>(scale);
+                panel::toggle(
+                    app,
+                    Area {
+                        x: position.x,
+                        y: position.y,
+                        width: size.width,
+                        height: size.height,
+                    },
+                );
+            }
+        })
+        .build(app)?;
+    Ok(())
+}
+
+/// "Quit" in the operating system's language, for the one piece of text the
+/// interface does not draw.
+fn quit_label() -> &'static str {
+    let turkish = sys_locale::get_locale().is_some_and(|locale| locale.starts_with("tr"));
+    if turkish {
+        "SammyDeck'ten Çık"
+    } else {
+        "Quit SammyDeck"
+    }
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -33,6 +206,15 @@ pub fn run() {
         .invoke_handler(builder.invoke_handler())
         .setup(move |app| {
             builder.mount_events(app)?;
+            // In the menu bar only: no Dock icon, no app menu.
+            #[cfg(target_os = "macos")]
+            {
+                app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+                app.handle().plugin(tauri_nspanel::init())?;
+            }
+            app.manage(Arc::new(QuickPanel::new(PairingStore::open_default()?)));
+            panel::create(app.handle())?;
+            add_icon(app.handle())?;
             Ok(())
         })
         .run(tauri::generate_context!())

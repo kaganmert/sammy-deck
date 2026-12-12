@@ -26,6 +26,14 @@ _Avoid_: Default input, my input, primary input
 The standing permission to control one Monitor, granted by a person approving a prompt on that Monitor. A Monitor can end a Pairing on its own, and pairing again replaces the Pairing that was there.
 _Avoid_: Connection, login, registration
 
+**Off**:
+Said of a Monitor that shows no picture but still answers on the network, so it can be turned on from a computer.
+_Avoid_: Standby, asleep, sleeping
+
+**Unreachable**:
+Said of a paired Monitor that does not answer at all, whatever the reason: unplugged, on another network, or no longer accepting control from the network. It cannot be turned on from a computer.
+_Avoid_: Offline, disconnected, down
+
 ### Control
 
 **Capability**:

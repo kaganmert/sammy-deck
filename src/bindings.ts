@@ -6,7 +6,21 @@ import * as __TAURI_EVENT from "@tauri-apps/api/event";
 
 /** Commands */
 export const commands = {
-	greet: (name: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("greet", { name }, options),
+	/**
+	 * Moves a Monitor's Brightness to where its slider was dragged. Answers with
+	 * what the Monitor reported, or nothing when a later position took this one's
+	 * place before it was sent.
+	 */
+	slideBrightness: (monitorId: string, position: number, options?: InvokeOptions) => __TAURI_INVOKE<Level | null>("slide_brightness", { monitorId, position }, options),
+	/** Closes the Quick Panel. */
+	closePanel: (options?: InvokeOptions) => __TAURI_INVOKE<void>("close_panel", undefined, options),
+	/** Makes the Quick Panel's window as tall as its content, in logical pixels. */
+	fitPanel: (height: number | null, options?: InvokeOptions) => __TAURI_INVOKE<void>("fit_panel", { height }, options),
+};
+
+/** Events */
+export const events = {
+	panelShown: makeEvent<PanelShown_Serialize, PanelShown_Deserialize>("panel-shown"),
 };
 
 /** Built-in Tauri events */
@@ -43,6 +57,50 @@ export const tauriEvents = {
 	dragDrop: makeEvent<{ paths: string[]; position: { x: number; y: number } }>("tauri://drag-drop"),
 	/** The drag operation left a window or was cancelled. */
 	dragLeave: makeEvent<null>("tauri://drag-leave"),
+};
+
+/* Types */
+/**  What the Quick Panel shows for one Monitor. */
+export type Card = Card_Serialize | Card_Deserialize;
+
+/**  What the Quick Panel shows for one Monitor. */
+export type Card_Deserialize = {
+	monitorId: string,
+	name: string,
+	/**  Nothing if the Monitor did not say. */
+	brightness?: Level | null,
+};
+
+/**  What the Quick Panel shows for one Monitor. */
+export type Card_Serialize = {
+	monitorId: string,
+	name: string,
+	/**  Nothing if the Monitor did not say. */
+	brightness: Level | null,
+};
+
+/**  Where a range stands, with the two ends of its scale. */
+export type Level = {
+	value: number,
+	min: number,
+	max: number,
+};
+
+/**  What the Quick Panel shows, sent each time an open panel has asked the Monitors. */
+export type PanelShown = PanelShown_Serialize | PanelShown_Deserialize;
+
+/**  What the Quick Panel shows, sent each time an open panel has asked the Monitors. */
+export type PanelShown_Deserialize = {
+	cards: Card_Deserialize[],
+	/**  Why there are no cards, when that is because the Pairings could not be read. */
+	problem?: string | null,
+};
+
+/**  What the Quick Panel shows, sent each time an open panel has asked the Monitors. */
+export type PanelShown_Serialize = {
+	cards: Card_Serialize[],
+	/**  Why there are no cards, when that is because the Pairings could not be read. */
+	problem: string | null,
 };
 
 /* Tauri Specta runtime */
