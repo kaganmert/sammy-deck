@@ -8,7 +8,8 @@
 //! `docs/adr/0001-local-network-only.md`). [`PairingStore`] is the way in: it
 //! finds the Monitors on the network, pairs with one, remembers the Pairing, and
 //! hands out a [`PairedClient`] to control it. [`QuickPanel`] and [`Deck`] are
-//! what the app's two windows show and do.
+//! what the app's two windows show and do, and [`Settings`] is what the Deck's
+//! Settings page holds.
 
 #![deny(missing_docs)]
 
@@ -22,6 +23,7 @@ mod error;
 mod quick_panel;
 mod report;
 mod rpc;
+mod settings;
 mod store;
 mod tls;
 
@@ -34,6 +36,7 @@ pub use discovery::{DiscoveredMonitor, Discovery, MDNS_PORT_VARIABLE};
 pub use error::{Error, Result};
 pub use quick_panel::{Card, Control, Controls, Inputs, Level, Opening, QuickPanel, Slider, State};
 pub use report::{Answer, Explored, MethodReport, ProbeReport, Shape};
+pub use settings::{Language, LanguageChoice, LaunchAtLogin, Settings};
 pub use store::{
     CONFIG_DIR_VARIABLE, OsCredentialStore, PairedClient, PairedMonitor, PairingStore,
     SECRETS_VARIABLE, SecretStore, SecretsFile,

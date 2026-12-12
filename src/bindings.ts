@@ -24,8 +24,6 @@ export const commands = {
 	 * shows then.
 	 */
 	showInput: (monitorId: string, input: string, options?: InvokeOptions) => __TAURI_INVOKE<Card_Serialize>("show_input", { monitorId, input }, options),
-	/** The language the interface is in. */
-	language: (options?: InvokeOptions) => __TAURI_INVOKE<Language>("language", undefined, options),
 	/** Closes the Quick Panel. */
 	closePanel: (options?: InvokeOptions) => __TAURI_INVOKE<void>("close_panel", undefined, options),
 	/** Makes the Quick Panel's window as tall as its content, in logical pixels. */
@@ -47,11 +45,28 @@ export const commands = {
 	pairAgain: (monitorId: string, options?: InvokeOptions) => __TAURI_INVOKE<PairingAttempt>("pair_again", { monitorId }, options),
 	/** Forgets the Pairing with a Monitor. */
 	forget: (monitorId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("forget", { monitorId }, options),
+	/** The language the interface is in. */
+	language: (options?: InvokeOptions) => __TAURI_INVOKE<Language>("language", undefined, options),
+	/** What Settings says of the language. */
+	languageChoice: (options?: InvokeOptions) => __TAURI_INVOKE<LanguageChoice>("language_choice", undefined, options),
+	/**
+	 * Puts the interface in a language, or has it follow the operating system:
+	 * both windows and the icon's menu, at once.
+	 */
+	chooseLanguage: (choice: LanguageChoice, options?: InvokeOptions) => __TAURI_INVOKE<null>("choose_language", { choice }, options),
+	/** Whether SammyDeck launches at login. */
+	launchesAtLogin: (options?: InvokeOptions) => __TAURI_INVOKE<boolean>("launches_at_login", undefined, options),
+	/**
+	 * Has SammyDeck launch at login, or no longer. Answers with what the
+	 * operating system says of it then.
+	 */
+	launchAtLogin: (on: boolean, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("launch_at_login", { on }, options),
 };
 
 /** Events */
 export const events = {
 	deckOpened: makeEvent<DeckOpened, DeckOpened>("deck-opened"),
+	languageChanged: makeEvent<LanguageChanged, LanguageChanged>("language-changed"),
 	panelShown: makeEvent<PanelShown_Serialize, PanelShown_Deserialize>("panel-shown"),
 };
 
@@ -169,6 +184,14 @@ export type Inputs = {
 /**  The languages the interface is in. */
 export type Language = "en" | "tr";
 
+/**  Sent to both windows when the language the interface is in has changed. */
+export type LanguageChanged = {
+	language: Language,
+};
+
+/**  What Settings says of the language: the operating system's, or one of the two. */
+export type LanguageChoice = "system" | "en" | "tr";
+
 /**  Where a range stands, with the two ends of its scale. */
 export type Level = {
 	value: number,
@@ -193,7 +216,9 @@ export type Page =
 { is: "monitor"; monitorId: string };
 
 /**  How an attempt at a Pairing ended. */
-export type PairingAttempt = { is: "paired"; monitor: Monitor } | 
+export type PairingAttempt = { is: "paired"; monitor: Monitor; 
+/**  Whether launch at login is offered with it, which happens once. */
+offersLaunchAtLogin: boolean } | 
 /**  Nobody approved the prompt on the Monitor, or somebody declined it. */
 { is: "notApproved" } | { is: "ipRemoteOff" } | 
 /**  Nothing answered at the address. */

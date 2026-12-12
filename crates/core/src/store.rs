@@ -176,13 +176,7 @@ impl PairingStore {
     /// honouring [`CONFIG_DIR_VARIABLE`], [`SECRETS_VARIABLE`] and
     /// [`MDNS_PORT_VARIABLE`](crate::MDNS_PORT_VARIABLE).
     pub fn open_default() -> Result<Self> {
-        let dir = match std::env::var_os(CONFIG_DIR_VARIABLE) {
-            Some(dir) => PathBuf::from(dir),
-            None => directories::ProjectDirs::from("com", "kaganmert", "sammydeck")
-                .ok_or(Error::NoConfigDir)?
-                .config_dir()
-                .to_path_buf(),
-        };
+        let dir = config_dir()?;
         let secrets: Box<dyn SecretStore> =
             if std::env::var_os(SECRETS_VARIABLE).is_some_and(|value| value == "file") {
                 Box::new(SecretsFile::new(dir.join(SECRETS_FILE)))
@@ -753,7 +747,21 @@ fn on_the_brightness_scale(value: &Value) -> Result<Brightness> {
     }
 }
 
-fn read_json<T: DeserializeOwned>(path: &Path) -> Result<Option<T>> {
+/// The directory that holds the configuration of the current user, honouring
+/// [`CONFIG_DIR_VARIABLE`].
+pub(crate) fn config_dir() -> Result<PathBuf> {
+    match std::env::var_os(CONFIG_DIR_VARIABLE) {
+        Some(dir) => Ok(PathBuf::from(dir)),
+        None => Ok(
+            directories::ProjectDirs::from("com", "kaganmert", "sammydeck")
+                .ok_or(Error::NoConfigDir)?
+                .config_dir()
+                .to_path_buf(),
+        ),
+    }
+}
+
+pub(crate) fn read_json<T: DeserializeOwned>(path: &Path) -> Result<Option<T>> {
     let contents = match fs::read(path) {
         Ok(contents) => contents,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -768,7 +776,7 @@ fn read_json<T: DeserializeOwned>(path: &Path) -> Result<Option<T>> {
 }
 
 /// Writes through a temporary file so that a crash cannot leave half a file behind.
-fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
+pub(crate) fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
     let contents = serde_json::to_vec_pretty(value).map_err(|source| Error::CorruptStore {
         path: path.to_path_buf(),
         source,

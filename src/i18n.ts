@@ -3,6 +3,7 @@
  * (Brightness, Volume, Mute, Input, Power) are the ones the Monitor's English
  * menu uses; they are not translated and so are not here.
  */
+import { useSyncExternalStore } from "react";
 import type { Language } from "@/bindings";
 
 const english = {
@@ -49,6 +50,16 @@ const english = {
   notAMonitor: "What answered there is not a Samsung monitor.",
   notAnAddress: "That is not an address. Type the Monitor's IP address, such as 192.168.1.50.",
   notPaired: "The Pairing could not be made.",
+  settings: "Settings",
+  language: "Language",
+  sameAsSystem: "Same as the system",
+  launchAtLogin: "Launch at login",
+  launchAtLoginWhy: "SammyDeck starts when you log in, without opening a window.",
+  launchAtLoginOffer: "Launch SammyDeck at login?",
+  launchAtLoginLater: "Settings can change this at any time.",
+  launchAtLoginYes: "Launch at Login",
+  notNow: "Not Now",
+  notKept: "That could not be kept.",
 };
 
 const turkish: typeof english = {
@@ -95,17 +106,46 @@ const turkish: typeof english = {
   notAMonitor: "Orada cevap veren şey bir Samsung monitörü değil.",
   notAnAddress: "Bu bir adres değil. Monitörün IP adresini yaz, örneğin 192.168.1.50.",
   notPaired: "Eşleşme yapılamadı.",
+  settings: "Ayarlar",
+  language: "Dil",
+  sameAsSystem: "Sistemle aynı",
+  launchAtLogin: "Oturum açılınca başlat",
+  launchAtLoginWhy: "Oturum açtığında SammyDeck pencere açmadan başlar.",
+  launchAtLoginOffer: "SammyDeck oturum açılınca başlasın mı?",
+  launchAtLoginLater: "Bunu Ayarlar'dan istediğin zaman değiştirebilirsin.",
+  launchAtLoginYes: "Oturum Açılınca Başlat",
+  notNow: "Şimdi Değil",
+  notKept: "Bu kaydedilemedi.",
 };
 
 /** The interface's words in the language it is in. English until told otherwise. */
 export let words = english;
 
+/** What is to be drawn again when the language changes. */
+const drawn = new Set<() => void>();
+
 /**
  * Puts the interface in `language`. The Rust side says which: it is the one
- * that knows the operating system's language, and the menu it draws must agree
- * with the interface.
+ * that knows the operating system's language and what Settings says of it,
+ * and the menu it draws must agree with the interface.
  */
 export function speak(language: Language) {
   words = language === "tr" ? turkish : english;
   document.documentElement.lang = language;
+  drawn.forEach((again) => again());
+}
+
+/**
+ * Draws the component that calls it again, and with it everything it draws,
+ * when the language changes. Called once, where the interface starts: the rest
+ * reads `words` as it is drawn.
+ */
+export function useLanguage() {
+  useSyncExternalStore(
+    (again) => {
+      drawn.add(again);
+      return () => drawn.delete(again);
+    },
+    () => words,
+  );
 }

@@ -7,8 +7,9 @@
  * it can show.
  *
  * The Deck: `?window=deck`, which opens at the first Monitor. `&show=` takes
- * `add` for Add Monitor, `none` for no paired Monitor, and `forget`, `waiting`,
- * `paired`, `ipRemoteOff`, `notApproved` for what follows a press there.
+ * `add` for Add Monitor, `none` for no paired Monitor, `settings` for
+ * Settings, and `forget`, `waiting`, `paired`, `offer`, `ipRemoteOff`,
+ * `notApproved` for what follows a press there.
  *
  * `&in=tr` shows either in Turkish. This is not part of the app.
  */
@@ -18,6 +19,8 @@ import type {
   Card_Serialize as Card,
   Address,
   Found,
+  Language,
+  LanguageChoice,
   Monitor,
   PairingAttempt,
   PanelShown_Serialize as PanelShown,
@@ -68,7 +71,16 @@ async function pairing(monitor: Monitor): Promise<PairingAttempt> {
     return { is: show };
   }
   paired = [...paired.filter((known) => known.id !== monitor.id), monitor];
-  return { is: "paired", monitor };
+  return { is: "paired", monitor, offersLaunchAtLogin: show === "offer" };
+}
+
+/** What Settings hold here. The system's language is the one in the address. */
+const systemLanguage: Language = asked.get("in") === "tr" ? "tr" : "en";
+let languageChoice: LanguageChoice = "system";
+let launchesAtLogin = false;
+
+function language(): Language {
+  return languageChoice === "system" ? systemLanguage : languageChoice;
 }
 
 const on: State = {
@@ -135,11 +147,21 @@ function after(time: number) {
 mockWindows(inTheDeck ? "deck" : "panel");
 mockIPC(
   async (command, payload) => {
-    if (command === "language") {
-      return asked.get("in") === "tr" ? "tr" : "en";
-    }
     const said = (payload ?? {}) as Record<string, unknown>;
     switch (command) {
+      case "language":
+        return language();
+      case "language_choice":
+        return languageChoice;
+      case "choose_language":
+        languageChoice = said.choice as LanguageChoice;
+        void events.languageChanged.emit({ language: language() });
+        return null;
+      case "launches_at_login":
+        return launchesAtLogin;
+      case "launch_at_login":
+        launchesAtLogin = said.on as boolean;
+        return launchesAtLogin;
       case "paired_monitors":
         return paired;
       case "find_monitors":
@@ -214,12 +236,15 @@ setTimeout(() => {
     void events.panelShown.emit(shown());
     return;
   }
-  void events.deckOpened.emit({ page: { is: show === null || show === "forget" ? "asItWas" : "addMonitor" } });
+  const asItWas = show === null || show === "forget" || show === "settings";
+  void events.deckOpened.emit({ page: { is: asItWas ? "asItWas" : "addMonitor" } });
   // What follows a press, for the pages that only show after one.
   setTimeout(() => {
     if (show === "forget") {
       press("Forget…", "Unut…");
-    } else if (show === "waiting" || show === "paired" || show === "ipRemoteOff" || show === "notApproved") {
+    } else if (show === "settings") {
+      press("Settings", "Ayarlar");
+    } else if (["waiting", "paired", "offer", "ipRemoteOff", "notApproved"].includes(show ?? "")) {
       press("Pair", "Eşleş");
     }
   }, 600);

@@ -24,3 +24,36 @@ The update check, keyboard access and installing the `sammy` command join Settin
 Found while designing, to be checked against current documentation before use: `tauri-plugin-autostart` registers a LaunchAgent on macOS and does not offer the newer `SMAppService`; whether that matters for an unsigned build is not known.
 
 ## Comments
+
+**Implemented on `feature/SYK-08`. Nobody has pressed anything in the app yet, and nobody has logged in with launch at login switched on.** No criterion is ticked: each one ends at something on screen or at a login, and the session that wrote this can do neither. What stands behind each is below.
+
+What the tests prove (`crates/core/tests/settings.rs`, 9 tests, and 7 more in `crates/core/tests/deck.rs`, against the fake Monitor and a stand-in for the operating system's side of launch at login):
+
+- The language follows the operating system until one is chosen, a chosen one is spoken whatever the system speaks, following the system can be chosen again, and the choice is kept between launches. A system in neither language gets English. Only the language `tr` is taken for Turkish, not every locale that starts with those letters.
+- Launch at login is off until it is turned on, and is whatever the operating system says it is.
+- The first Pairing made in the Deck comes with the offer of launch at login and no later one does, at this launch or a later one. An attempt that made no Pairing leaves the offer for the one that does. With launch at login on already there is nothing to offer, then or later.
+- At launch the Deck opens while no Monitor is paired, and not at a launch at login.
+- Choosing a language leaves the Pairings as they were. `sammy` reads no Settings: they are in a file of their own, `settings.json`, next to `monitors.json`, that only the app opens.
+
+What was measured in a build of the app, with a configuration directory and a home directory of its own so that nothing of the user's was touched:
+
+- Launched with no paired Monitor: the Deck's window was on screen and SammyDeck was the front app. Launched the same way with `--at-login`: no window.
+- Launch at login turned on and off through `Settings` (a hook that is not in the code any more stood in for the switch): on wrote `~/Library/LaunchAgents/com.kaganmert.sammydeck.plist`, which `plutil -lint` accepts, naming the running program with `--at-login`, `RunAtLoad`, and the app's identifier under `AssociatedBundleIdentifiers`; off removed it; asking in between answered on, then off.
+- The interface was looked at in headless Chrome through `/preview.html?window=deck`: Settings in English and Turkish, the offer after a Pairing in both, and the Deck after Turkish was chosen in the list, where the page stayed Settings and the sidebar and the page were in Turkish without anything being opened again.
+
+Decisions worth knowing about:
+
+- **`auto-launch` instead of `tauri-plugin-autostart`.** Checked against what is published now, as the note above asks: the plugin (2.7.0) still offers a Launch Agent or AppleScript on macOS and nothing else, and does not put the app's identifier in the Launch Agent. The library under it (`auto-launch` 0.6.1) does that, and has `SMAppService` as well. So the app uses the library itself, from Rust only: no plugin, no commands of somebody else's for the interface to call.
+- **A Launch Agent on macOS, not `SMAppService`.** A Launch Agent is a file `launchd` reads, so how the app is signed does not come into it, and it is the one way on macOS that hands the app an argument. Whether `SMAppService` registers an unsigned build was not tried. Once builds are signed (milestone 3) this is worth looking at again: the change is one line, and the argument would have to go.
+- **`--at-login`.** What launches SammyDeck at login hands it this, and with it the app opens no window. Without it, the two criteria "starts at login without opening a window" and "with no paired Monitor the Deck opens" would meet for somebody who switched launch at login on and has no Monitor paired.
+- **The operating system keeps launch at login, not the Settings file.** The switch shows what the operating system says, asked each time the page is opened or the window gets the focus, since SammyDeck can be taken off the login items there. On Windows it is the current user's `Run` key.
+- **The offer is used up when it is made**, not when it is answered: an offer that is left alone, or that goes away with a change of page, is not made again. Settings has the switch. A Pairing made with `sammy pair` does not count as the first one made in the app. With launch at login on already, the first Pairing uses the offer up without showing it.
+- **The Deck opens at launch only when the Pairings were read and there are none.** Pairings that cannot be read open nothing; the Quick Panel says so when it is opened.
+- **Settings that cannot be read count as never set**, and the next change writes a file that can be read. No Setting is worth refusing to start over.
+- **Both windows are drawn again in the new language** when it changes, without being opened again, and the icon's menu is made anew. A system language that changes while the app runs is noticed at the next launch.
+- The language list names English and Türkçe in their own words in both languages.
+- The window that opens at launch is shown before its page has loaded, so the page asks whether its window is visible when it starts.
+
+Known and left: launch at login names the program where it was when the switch was turned on, so an app that is moved afterwards is not launched until the switch is turned off and on again; from `pnpm tauri dev` it names the development build (the README says so). The page of the Deck that opens at launch was not seen, only its window. Update check, keyboard access and installing `sammy` join Settings later, as the issue says.
+
+Not verified: everything in the app itself (the Settings page, the list, the switch, the offer and its two answers, the menu changing language, the Quick Panel changing language), a login with launch at login on, and Windows.
