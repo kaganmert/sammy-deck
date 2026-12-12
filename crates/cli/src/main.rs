@@ -8,7 +8,7 @@ use anyhow::{Result, anyhow, bail};
 use clap::{Arg, ArgMatches, CommandFactory, FromArgMatches, Parser, Subcommand};
 use sammy_deck_core::{
     Address, Capability, Change, DiscoveredMonitor, Error, Kind, PairedClient, PairedMonitor,
-    PairingStore, Reading, Value as Setpoint,
+    PairingStore, ProbeReport, Reading, Value as Setpoint,
 };
 use serde_json::{Value, json};
 
@@ -22,6 +22,9 @@ const NOTHING_FOUND_ADVICE: &str = "A Monitor has to be switched on and on the s
 const CHANGE: &str = "change";
 const TO: &str = "to";
 const MONITOR: &str = "monitor";
+/// Where a probe report is welcome.
+const REPORT_ISSUE: &str =
+    "https://github.com/kaganmert/sammy-deck/issues/new?template=probe-report.yml";
 const MONITOR_HELP: &str = "Only this Monitor: part of its name, or its id. Default: all of them";
 
 #[derive(Parser)]
@@ -69,10 +72,21 @@ enum Command {
     ///
     /// Asks the Monitor, without changing anything on it, and remembers the
     /// answer. Lists the command for each Capability and what it takes.
+    ///
+    /// With --report or --explore it prints a report to share with the project
+    /// instead: what the Monitor answers, with everything that identifies it
+    /// left out. Nothing is sent anywhere; sharing the report is up to you.
     Probe {
         /// Only this Monitor: part of its name, or its id. Default: all of them
         #[arg(short, long)]
         monitor: Option<String>,
+        /// Print an anonymous report of what the Monitor answers
+        #[arg(long)]
+        report: bool,
+        /// Like --report, and also try, still without changing anything, method
+        /// names that are not Capabilities yet
+        #[arg(long)]
+        explore: bool,
     },
     /// Show what every Capability of a Monitor is at
     Status {
@@ -209,7 +223,17 @@ async fn run(arguments: ArgMatches) -> Result<ExitCode> {
         Command::Discover => discover(&store, cli.json).await,
         Command::List => list(&store, cli.json),
         Command::Forget { monitor } => forget(&store, &monitor, cli.json),
-        Command::Probe { monitor } => probe(&store, monitor.as_deref(), cli.json).await,
+        Command::Probe {
+            monitor,
+            report: wants_report,
+            explore,
+        } => {
+            if wants_report || explore {
+                report(&store, monitor.as_deref(), explore, cli.json).await
+            } else {
+                probe(&store, monitor.as_deref(), cli.json).await
+            }
+        }
         Command::Status { monitor } => status(&store, monitor.as_deref(), cli.json).await,
     }
 }
@@ -463,6 +487,71 @@ async fn probe(store: &PairingStore, query: Option<&str>, as_json: bool) -> Resu
         },
         |probed| json!({ "capabilities": probed.iter().map(Probed::as_json).collect::<Vec<_>>() }),
     ))
+}
+
+/// Prints an anonymous report of what each Monitor answers.
+///
+/// Unlike everything else `sammy` prints, nothing here says which Monitor it is
+/// about: not the report, as text or as JSON, and not what is said about a
+/// Monitor that could not be reported. Both streams are fit to paste.
+async fn report(
+    store: &PairingStore,
+    query: Option<&str>,
+    explore: bool,
+    as_json: bool,
+) -> Result<ExitCode> {
+    let monitors = selected(store.monitors()?, query)?;
+    let mut reports = Vec::new();
+    let mut left_out = false;
+    for monitor in &monitors {
+        let report = match store.open(monitor) {
+            Ok(client) if explore => client.explore().await,
+            Ok(client) => client.report().await,
+            Err(error) => Err(error),
+        };
+        match report {
+            Ok(report) => reports.push(report),
+            Err(error) => {
+                left_out = true;
+                eprintln!("{}", why_left_out(&error));
+            }
+        }
+    }
+    if left_out {
+        eprintln!("sammy status says which Monitor, and more about why.");
+    }
+    if as_json {
+        let reports: Vec<Value> = reports.iter().map(ProbeReport::to_json).collect();
+        println!("{}", Value::Array(reports));
+    } else if !reports.is_empty() {
+        let reports: Vec<String> = reports.iter().map(ProbeReport::to_string).collect();
+        println!("{}", reports.join("\n\n"));
+    }
+    if !reports.is_empty() {
+        eprintln!(
+            "\nNothing was sent anywhere. The report holds the model code and the shape of what \
+             the Monitor answered to each method, not the answers themselves. Read it, and if \
+             you want to share it, paste it into a new issue:\n{REPORT_ISSUE}"
+        );
+    }
+    Ok(if left_out {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    })
+}
+
+/// Why a Monitor is not in the report, without anything of the Monitor's in
+/// it. An error's own text names the address, and may quote what the Monitor
+/// answered.
+fn why_left_out(error: &Error) -> &'static str {
+    match error {
+        Error::Unreachable { .. } => "A Monitor did not answer and is left out.",
+        Error::PairingRejected | Error::MissingToken | Error::CertificateMismatch => {
+            "A Monitor no longer accepts this computer's Pairing and is left out."
+        }
+        _ => "A Monitor could not be asked and is left out.",
+    }
 }
 
 impl Probed {

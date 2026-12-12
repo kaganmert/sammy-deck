@@ -72,6 +72,7 @@ const REFUSING_METHODS: &[&str] = &[
     "filmModeControl",
     "artModeControl",
     "directChannelControl",
+    "colorBoosterControl",
 ];
 
 /// Methods the S9 has but that need a parameter to do anything.
@@ -245,6 +246,12 @@ pub struct Options {
     pub certificate: Option<Certificate>,
     /// Methods this monitor does not have, though the S9 does: another model.
     pub missing: Vec<String>,
+    /// Methods this monitor has, though the S9 does not, each with what it
+    /// answers when read: another model again.
+    pub also_answers: Vec<(String, Value)>,
+    /// Methods this monitor has, though the S9 does not, that answer a read
+    /// with this error code.
+    pub also_fails: Vec<(String, i64)>,
 }
 
 impl Default for Options {
@@ -260,6 +267,8 @@ impl Default for Options {
             mdns_port: None,
             certificate: None,
             missing: Vec::new(),
+            also_answers: Vec::new(),
+            also_fails: Vec::new(),
         }
     }
 }
@@ -272,6 +281,7 @@ struct Inner {
     token: Option<String>,
     pairings_granted: usize,
     ip_control_requests: usize,
+    fields_beyond_the_token: Vec<String>,
 }
 
 type Shared = Arc<Mutex<Inner>>;
@@ -309,6 +319,7 @@ impl FakeMonitor {
             token: None,
             pairings_granted: 0,
             ip_control_requests: 0,
+            fields_beyond_the_token: Vec::new(),
         }));
         let listening =
             Listening::start(&inner, &certificate, ip_control_port, device_info_port).await?;
@@ -406,6 +417,14 @@ impl FakeMonitor {
     /// Whether the monitor has granted a pairing that it still honours.
     pub fn is_paired(&self) -> bool {
         self.lock().token.is_some()
+    }
+
+    /// Every parameter an IP Control request has carried besides the access
+    /// token, by name: `method.field`. A request that only reads carries none,
+    /// so this stays empty for as long as nothing tried to change anything, on
+    /// whatever method.
+    pub fn fields_beyond_the_token(&self) -> Vec<String> {
+        self.lock().fields_beyond_the_token.clone()
     }
 
     /// How many IP Control requests have reached the monitor, whatever their outcome.
@@ -776,6 +795,12 @@ fn answer(inner: &mut Inner, body: &[u8]) -> Value {
     if !known_token {
         return bare_error(PARSE_ERROR);
     }
+    inner.fields_beyond_the_token.extend(
+        params
+            .keys()
+            .filter(|field| *field != "AccessToken")
+            .map(|field| format!("{method}.{field}")),
+    );
 
     if inner
         .options
@@ -791,6 +816,22 @@ fn answer(inner: &mut Inner, body: &[u8]) -> Value {
         .find(|capability| capability.method == method)
     {
         return read_or_write(capability, &id, params);
+    }
+    if let Some((_, answer)) = inner
+        .options
+        .also_answers
+        .iter()
+        .find(|(also, _)| also == method)
+    {
+        return result(&id, answer.clone());
+    }
+    if let Some((_, code)) = inner
+        .options
+        .also_fails
+        .iter()
+        .find(|(also, _)| also == method)
+    {
+        return error(&id, (*code, "Error"));
     }
     if REFUSING_METHODS.contains(&method) {
         return error(&id, SERVER_ERROR);

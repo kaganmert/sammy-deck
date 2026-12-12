@@ -442,6 +442,18 @@ pub struct PairedClient<'store> {
 }
 
 impl PairedClient<'_> {
+    /// The model code of the Monitor, as of the Pairing.
+    pub(crate) fn model(&self) -> &str {
+        &self.monitor.model
+    }
+
+    /// Calls `method` with the access token and nothing else, which on every
+    /// known method reads. This is all that code outside this module can send
+    /// to a Monitor without going through [`PairedClient::change`].
+    pub(crate) async fn ask(&self, method: &str) -> Result<Map<String, Json>> {
+        self.call(method, None).await
+    }
+
     /// Where the Monitor is reached. This changes when a call finds that the
     /// Monitor has moved.
     pub fn address(&self) -> Address {
