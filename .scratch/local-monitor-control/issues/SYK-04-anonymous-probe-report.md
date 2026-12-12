@@ -47,7 +47,7 @@ Verified by hand on macOS against a ViewFinity S9 (LS27C902PAUXUF):
 - The report and the hint were searched for the Monitor's id, name, the words of its name and its address, and for anything shaped like an IP or a MAC address. None was there.
 - Exploring found a method that was not known: `colorBoosterControl`, which answered `-32002`. It is now in the fake Monitor with the others the S9 has.
 
-The first hand run was made with a list that still held the three action methods; the S9 refused each with `-32602`, as it had before. They were taken off the list after review.
+The first hand run was made with a list that still held the three action methods; the S9 refused each with `-32602`, as it had before. They were taken off the list after review, and the run was repeated with the branch as it stands: 3 of 50 names exist (`artModeControl`, `directChannelControl`, `colorBoosterControl`, each `-32002`), `sammy status` before and after was identical, and the same search of both streams found nothing.
 
 Seen on the S9 on the way, and not acted on in the code:
 
