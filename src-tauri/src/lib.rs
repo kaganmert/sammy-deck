@@ -28,11 +28,12 @@ pub struct Level {
     max: i32,
 }
 
-/// The Input a Monitor is showing, among the ones it has itself reported.
+/// The Input a Monitor is showing, and the ones there are to choose from,
+/// which is none until the Monitor has reported more than one.
 #[derive(Clone, Debug, Serialize, Type)]
-pub struct Input {
+pub struct Inputs {
     showing: String,
-    known: Vec<String>,
+    choices: Vec<String>,
 }
 
 /// What a card has for one Capability. Nothing if the Monitor does not have
@@ -53,8 +54,10 @@ pub enum State {
         brightness: Control<Level>,
         volume: Control<Level>,
         mute: Control<bool>,
-        input: Control<Input>,
-        can_be_turned_off: bool,
+        input: Control<Inputs>,
+        /// What turns the Monitor off. Its value says nothing more than that
+        /// the Monitor is on.
+        power: Control<bool>,
     },
     Off,
     Unreachable,
@@ -127,20 +130,19 @@ fn clamped(value: i64) -> i32 {
     i32::try_from(value).unwrap_or(if value < 0 { i32::MIN } else { i32::MAX })
 }
 
-impl From<sammy_deck_core::Input> for Input {
-    fn from(input: sammy_deck_core::Input) -> Self {
+impl From<sammy_deck_core::Inputs> for Inputs {
+    fn from(inputs: sammy_deck_core::Inputs) -> Self {
         Self {
-            showing: input.showing,
-            known: input.known,
+            showing: inputs.showing,
+            choices: inputs.choices,
         }
     }
 }
 
 impl<T> Control<T> {
-    fn of<C>(control: sammy_deck_core::Control<C>) -> Self
-    where
-        T: From<C>,
-    {
+    /// The control the interface is told of, with its value put the way the
+    /// interface takes it.
+    fn of<C>(control: sammy_deck_core::Control<C>, told: impl FnOnce(C) -> T) -> Self {
         match control {
             sammy_deck_core::Control::Missing => Self {
                 exists: false,
@@ -152,7 +154,7 @@ impl<T> Control<T> {
             },
             sammy_deck_core::Control::At(value) => Self {
                 exists: true,
-                value: Some(T::from(value)),
+                value: Some(told(value)),
             },
         }
     }
@@ -163,11 +165,11 @@ impl From<sammy_deck_core::State> for State {
         match state {
             sammy_deck_core::State::Asking => Self::Asking,
             sammy_deck_core::State::On(controls) => Self::On {
-                brightness: Control::of(controls.brightness),
-                volume: Control::of(controls.volume),
-                mute: Control::of(controls.mute),
-                input: Control::of(controls.input),
-                can_be_turned_off: controls.can_be_turned_off,
+                brightness: Control::of(controls.brightness, Level::from),
+                volume: Control::of(controls.volume, Level::from),
+                mute: Control::of(controls.mute, |muted| muted),
+                input: Control::of(controls.input, Inputs::from),
+                power: Control::of(controls.power, |()| true),
             },
             sammy_deck_core::State::Off => Self::Off,
             sammy_deck_core::State::Unreachable => Self::Unreachable,
@@ -244,8 +246,8 @@ async fn turn(quick_panel: Panel<'_>, monitor_id: String, on: bool) -> Result<Ca
     shown(quick_panel.turn(&monitor_id, on).await)
 }
 
-/// Makes a Monitor show one of the Inputs it is known to have. Answers with
-/// what the Monitor's card shows then.
+/// Makes a Monitor show another Input. Answers with what the Monitor's card
+/// shows then.
 #[tauri::command]
 async fn show_input(
     quick_panel: Panel<'_>,

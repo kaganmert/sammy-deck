@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { commands } from "@/bindings";
-import type { Card_Serialize as Card, Control_Serialize as Control, Input, Level, Slider as Which } from "@/bindings";
+import type { Card_Serialize as Card, Control_Serialize as Control, Inputs, Level, Slider as Which } from "@/bindings";
 import { MutedIcon, PowerIcon, SoundIcon } from "@/components/ui/icons";
 import { Slider } from "@/components/ui/slider";
 import { words } from "@/i18n";
 import { cn } from "@/lib/utils";
+import { Command } from "./Command";
 
 /** What a card is told to show after something on it was changed. */
 type Show = (card: Card) => void;
@@ -14,6 +15,21 @@ export function MonitorCard({ card, show }: { card: Card; show: Show }) {
   const [changing, setChanging] = useState(false);
   const [failed, setFailed] = useState(false);
   const state = card.state;
+
+  // That a change was not taken is said until the card is next told what to
+  // show, which an open panel is every few seconds.
+  useEffect(() => setFailed(false), [card]);
+
+  const mute = state.is === "on" && state.mute.exists && (
+    <RoundButton
+      label="Mute"
+      pressed={state.mute.value === true}
+      disabled={changing || state.mute.value === null}
+      onClick={() => change(commands.mute(card.monitorId, state.mute.value !== true))}
+    >
+      {state.mute.value === true ? <MutedIcon /> : <SoundIcon />}
+    </RoundButton>
+  );
 
   /** Waits for a change that answers with the Monitor's card, and shows that. */
   function change(asked: Promise<Card>) {
@@ -31,11 +47,11 @@ export function MonitorCard({ card, show }: { card: Card; show: Show }) {
     <section className="rounded-xl bg-card px-3 pt-2.5 pb-3 ring-[0.5px] ring-ring">
       <header className="flex items-center gap-2">
         <h2 className="min-w-0 flex-1 truncate text-[13px] leading-5 font-semibold text-foreground">{card.name}</h2>
-        {state.is === "on" && state.canBeTurnedOff && (
+        {state.is === "on" && state.power.exists && (
           <RoundButton
             label="Power"
-            title={words.turnOff}
-            disabled={changing}
+            title={state.power.value === null ? words.unavailable : words.turnOff}
+            disabled={changing || state.power.value === null}
             onClick={() => change(commands.turn(card.monitorId, false))}
           >
             <PowerIcon />
@@ -49,17 +65,15 @@ export function MonitorCard({ card, show }: { card: Card; show: Show }) {
         <>
           <Range monitorId={card.monitorId} which="brightness" name="Brightness" control={state.brightness} />
           <Range monitorId={card.monitorId} which="volume" name="Volume" control={state.volume}>
-            {state.mute.exists && (
-              <RoundButton
-                label="Mute"
-                pressed={state.mute.value === true}
-                disabled={changing || state.mute.value === null}
-                onClick={() => change(commands.mute(card.monitorId, state.mute.value !== true))}
-              >
-                {state.mute.value === true ? <MutedIcon /> : <SoundIcon />}
-              </RoundButton>
-            )}
+            {mute}
           </Range>
+          {mute && !state.volume.exists && (
+            // A Monitor that can be muted and has no volume to set.
+            <div className="mt-2 flex items-center gap-2 text-[12px] leading-5 text-muted-foreground">
+              <span className="flex-1">Mute</span>
+              {mute}
+            </div>
+          )}
           <InputOf
             control={state.input}
             disabled={changing}
@@ -111,15 +125,6 @@ export function MonitorCard({ card, show }: { card: Card; show: Show }) {
 
 function Line({ children }: { children: React.ReactNode }) {
   return <p className="text-[12px] leading-5 text-muted-foreground">{children}</p>;
-}
-
-/** Something to type into a terminal. */
-export function Command({ children }: { children: React.ReactNode }) {
-  return (
-    <code className="mt-1.5 inline-block rounded-md bg-muted px-1.5 py-0.5 font-mono text-[12px] text-foreground select-text">
-      {children}
-    </code>
-  );
 }
 
 /** A small round button with a mark in it. `pressed` makes it a switch that is on. */
@@ -174,14 +179,15 @@ function Range({
     return null;
   }
   if (control.value === null) {
-    // Unavailable: there, and not to be used.
+    // Unavailable: there, and not to be used. What goes with it may still be.
     return (
-      <div className="mt-1 opacity-45" title={words.unavailable}>
+      <div className="mt-1" title={words.unavailable}>
         <div className="flex items-center gap-2 text-[12px] leading-5 text-muted-foreground">
-          <span className="flex-1">{name}</span>
-          <span>—</span>
+          <span className="flex-1 opacity-45">{name}</span>
+          {children}
+          <span className="min-w-5 text-right opacity-45">—</span>
         </div>
-        <Slider className="mt-1" aria-label={name} min={0} max={1} value={0} disabled />
+        <Slider className="mt-1 opacity-45" aria-label={name} min={0} max={1} value={0} disabled />
       </div>
     );
   }
@@ -224,6 +230,7 @@ function Sliding({
   useEffect(() => {
     if (!held.current && onTheirWay.current === 0) {
       setAnswered(read.value);
+      setFailed(false);
     }
   }, [read]);
 
@@ -281,43 +288,40 @@ function Sliding({
   );
 }
 
-/**
- * The Input the Monitor is showing. A Monitor does not list its Inputs, so
- * there is something to choose from only once it has reported more than one.
- */
+/** The Input the Monitor is showing, and a choice of Inputs when there is one. */
 function InputOf({
   control,
   disabled,
   onChosen,
 }: {
-  control: Control<Input>;
+  control: Control<Inputs>;
   disabled: boolean;
   onChosen: (input: string) => void;
 }) {
   if (!control.exists) {
     return null;
   }
-  const input = control.value;
+  const inputs = control.value;
   return (
     <div
-      className={cn("mt-2 flex items-center gap-2 text-[12px] leading-5 text-muted-foreground", !input && "opacity-45")}
-      title={input ? undefined : words.unavailable}
+      className={cn("mt-2 flex items-center gap-2 text-[12px] leading-5 text-muted-foreground", !inputs && "opacity-45")}
+      title={inputs ? undefined : words.unavailable}
     >
       <span className="flex-1">Input</span>
-      {input && input.known.length > 1 ? (
+      {inputs && inputs.choices.length > 0 ? (
         <select
           aria-label="Input"
           className="max-w-[60%] rounded-md bg-muted px-1.5 text-[12px] leading-5 text-foreground disabled:opacity-50"
-          value={input.showing}
+          value={inputs.showing}
           disabled={disabled}
           onChange={(event) => onChosen(event.target.value)}
         >
-          {input.known.map((known) => (
-            <option key={known}>{known}</option>
+          {inputs.choices.map((input) => (
+            <option key={input}>{input}</option>
           ))}
         </select>
       ) : (
-        <span className="truncate text-foreground">{input ? input.showing : "—"}</span>
+        <span className="truncate text-foreground">{inputs ? inputs.showing : "—"}</span>
       )}
     </div>
   );

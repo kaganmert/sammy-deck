@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use sammy_deck_core::{
-    Address, Card, Control, Controls, Discovery, Error, Input, Level, PairingStore, QuickPanel,
+    Address, Card, Control, Controls, Discovery, Error, Inputs, Level, PairingStore, QuickPanel,
     SecretsFile, Slider, State,
 };
 use sammy_deck_fake_monitor::{FakeMonitor, Options, unused_mdns_port};
@@ -79,10 +79,10 @@ fn volume(value: i64) -> Control<Level> {
     })
 }
 
-fn input(showing: &str, known: &[&str]) -> Control<Input> {
-    Control::At(Input {
+fn input(showing: &str, choices: &[&str]) -> Control<Inputs> {
+    Control::At(Inputs {
         showing: showing.to_owned(),
-        known: known.iter().map(|&input| input.to_owned()).collect(),
+        choices: choices.iter().map(|&input| input.to_owned()).collect(),
     })
 }
 
@@ -92,8 +92,8 @@ fn as_it_starts(brightness_at: i64) -> State {
         brightness: brightness(brightness_at),
         volume: volume(15),
         mute: Control::At(false),
-        input: input("Display Port", &["Display Port"]),
-        can_be_turned_off: true,
+        input: input("Display Port", &[]),
+        power: Control::At(()),
     })
 }
 
@@ -150,10 +150,13 @@ async fn with_no_paired_monitor_the_panel_has_no_cards() {
 async fn the_card_of_a_monitor_that_is_off_says_only_that() {
     let (desk, _dir, panel) = desk().await;
     desk.set_reported("power", json!("powerOff"));
+    let asked_before = desk.ip_control_requests();
 
     let cards = panel.cards().await.unwrap();
 
     assert_eq!(cards, vec![card("uuid:desk", "Desk", State::Off)]);
+    // Whether it is on is all it was asked.
+    assert_eq!(desk.ip_control_requests() - asked_before, 1);
 }
 
 #[tokio::test]
@@ -211,8 +214,8 @@ async fn a_capability_the_monitor_does_not_have_has_no_control_on_its_card() {
             brightness: brightness(25),
             volume: Control::Missing,
             mute: Control::Missing,
-            input: input("Display Port", &["Display Port"]),
-            can_be_turned_off: false,
+            input: input("Display Port", &[]),
+            power: Control::Missing,
         })
     );
 }
@@ -220,12 +223,27 @@ async fn a_capability_the_monitor_does_not_have_has_no_control_on_its_card() {
 #[tokio::test]
 async fn a_capability_that_is_unavailable_keeps_its_control_without_a_value() {
     let (desk, _dir, panel) = desk().await;
-    desk.refuse("backlightControl");
+    for method in [
+        "backlightControl",
+        "muteControl",
+        "inputSourceControl",
+        "powerControl",
+    ] {
+        desk.refuse(method);
+    }
 
     let cards = panel.cards().await.unwrap();
 
-    assert_eq!(controls(&cards[0]).brightness, Control::Unavailable);
-    assert_eq!(controls(&cards[0]).volume, volume(15));
+    assert_eq!(
+        cards[0].state,
+        State::On(Controls {
+            brightness: Control::Unavailable,
+            volume: volume(15),
+            mute: Control::Unavailable,
+            input: Control::Unavailable,
+            power: Control::Unavailable,
+        })
+    );
 }
 
 #[tokio::test]
@@ -293,7 +311,7 @@ async fn turning_a_monitor_on_brings_its_controls_back() {
 }
 
 #[tokio::test]
-async fn an_input_becomes_known_when_the_monitor_reports_it_and_can_then_be_gone_back_to() {
+async fn the_input_is_only_shown_until_the_monitor_has_reported_another_and_can_then_be_chosen() {
     let (desk, _dir, panel) = desk().await;
     let at_first = panel.cards().await.unwrap();
     // Somebody picks another Input with the remote control.
@@ -302,10 +320,7 @@ async fn an_input_becomes_known_when_the_monitor_reports_it_and_can_then_be_gone
 
     let back = panel.show_input("uuid:desk", "Display Port").await.unwrap();
 
-    assert_eq!(
-        controls(&at_first[0]).input,
-        input("Display Port", &["Display Port"])
-    );
+    assert_eq!(controls(&at_first[0]).input, input("Display Port", &[]));
     assert_eq!(
         controls(&after_the_remote[0]).input,
         input("HDMI1", &["Display Port", "HDMI1"])
@@ -318,15 +333,15 @@ async fn an_input_becomes_known_when_the_monitor_reports_it_and_can_then_be_gone
 }
 
 #[tokio::test]
-async fn a_change_the_monitor_does_not_take_fails_and_leaves_the_card() {
+async fn an_input_the_monitor_refuses_fails_and_the_card_stays_as_it_was() {
     let (desk, _dir, panel) = desk().await;
-    panel.cards().await.unwrap();
-    desk.refuse("muteControl");
+    let before = panel.cards().await.unwrap();
 
-    let outcome = panel.mute("uuid:desk", true).await;
+    let outcome = panel.show_input("uuid:desk", "Thunderbolt").await;
 
-    assert!(matches!(outcome, Err(Error::Unavailable { .. })));
-    assert_eq!(desk.reported("mute"), json!("muteOff"));
+    assert!(matches!(outcome, Err(Error::Refused { .. })));
+    assert_eq!(desk.reported("inputSource"), json!("Display Port"));
+    assert_eq!(panel.cards().await.unwrap(), before);
 }
 
 #[tokio::test]
@@ -367,23 +382,16 @@ async fn while_one_change_is_on_its_way_only_the_latest_position_is_sent_next() 
 }
 
 #[tokio::test]
-async fn cards_asked_for_before_the_slider_moved_do_not_bring_the_old_brightness_back() {
-    let desk = FakeMonitor::start(monitor_named("Desk", "uuid:desk", 25))
-        .await
-        .unwrap();
-    let shelf = FakeMonitor::start(monitor_named("Shelf", "uuid:shelf", 40))
-        .await
-        .unwrap();
-    let dir = TempDir::new().unwrap();
-    let store = store_in(&dir);
-    pair(&store, &desk).await;
-    pair(&store, &shelf).await;
-    let panel = QuickPanel::new(store);
-    // The cards wait for the slow Monitor, long after the quick one said 25.
-    shelf.answer_after(Duration::from_millis(400));
+async fn a_brightness_read_before_the_slider_moved_does_not_come_back_after_it() {
+    let (desk, _dir, panel) = desk().await;
+    panel.cards().await.unwrap();
+    // Asking the Monitor everything now takes half a second: its Brightness is
+    // read 200 ms in, and what was asked last is answered 300 ms after that.
+    desk.answer_after(Duration::from_millis(100));
 
     let (cards, answered) = tokio::join!(panel.cards(), async {
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        // After the Brightness was read as 25, and answered before the asking ends.
+        tokio::time::sleep(Duration::from_millis(250)).await;
         panel.slide("uuid:desk", Slider::Brightness, 31).await
     });
 
@@ -524,6 +532,27 @@ async fn an_open_panel_shows_a_brightness_that_was_changed_elsewhere() {
 
     assert_eq!(controls(&at_first[0]).brightness, brightness(25));
     assert_eq!(controls(&later[0]).brightness, brightness(33));
+}
+
+#[tokio::test]
+async fn an_open_panel_shows_the_controls_again_once_the_monitor_says_it_is_on() {
+    let (desk, _dir, panel) = desk().await;
+    let panel = Arc::new(panel);
+    desk.set_reported("power", json!("powerOff"));
+
+    let (open, mut shown) = opened(&panel);
+    let while_off = next_answered(&mut shown).await;
+    // Somebody turns it on with the remote control.
+    desk.set_reported("power", json!("powerOn"));
+    let mut later = next(&mut shown).await;
+    while later[0].state == State::Off {
+        later = next(&mut shown).await;
+    }
+    panel.close();
+    open.await.unwrap();
+
+    assert_eq!(while_off, vec![card("uuid:desk", "Desk", State::Off)]);
+    assert_eq!(later, vec![card("uuid:desk", "Desk", as_it_starts(25))]);
 }
 
 #[tokio::test]

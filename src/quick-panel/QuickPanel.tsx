@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import { commands, events } from "@/bindings";
 import type { Card_Serialize as Card, PanelShown_Serialize as PanelShown } from "@/bindings";
 import { words } from "@/i18n";
-import { Command, MonitorCard } from "./MonitorCard";
+import { Command } from "./Command";
+import { MonitorCard } from "./MonitorCard";
 
 /** The Quick Panel: a card for each paired Monitor. */
 export function QuickPanel() {

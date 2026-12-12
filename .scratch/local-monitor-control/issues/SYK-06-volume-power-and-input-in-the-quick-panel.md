@@ -36,18 +36,23 @@ Not known: whether a Monitor that has been Off for hours still answers. If it do
 
 What stands behind each criterion as of now:
 
-- What a card holds in each state, and every change that can be made from it, is `QuickPanel` in `crates/core`, tested against the fake Monitor (`crates/core/tests/quick_panel.rs`, 22 tests): on with its controls, Off, Unreachable, a Pairing the Monitor ended, a Capability the Monitor does not have, one that is Unavailable, volume, mute, off, on, and an Input that becomes known when the Monitor reports it.
-- The interface was looked at in headless Chrome through `/preview.html` in each of those states. Nothing was pressed there.
+- What a card holds in each state, and every change that can be made from it, is `QuickPanel` in `crates/core`, tested against the fake Monitor (`crates/core/tests/quick_panel.rs`, 23 tests): on with its controls, Off, Unreachable, a Pairing the Monitor ended, Capabilities the Monitor does not have, ones that are Unavailable, volume, mute, off, on (from the card, and from elsewhere while the panel is open), an Input that can be chosen once the Monitor has reported another, and an Input the Monitor refuses.
+- The interface was looked at in headless Chrome through `/preview.html` in each of those states, including a card with everything Unavailable and one with Mute and no volume. Nothing was pressed there.
 
 Decisions worth knowing about:
 
 - A card is in one of six states: being asked, on, Off, Unreachable, Pairing ended, or could not be asked for another reason, which shows the reason as it is (a credential store that refuses, for one).
-- Power is asked first. A Monitor that says Off is asked nothing else. A Monitor without Power is taken to be on and has no power button.
-- Mute, power and Input answer with the whole card, asked for again after the change, since one change can bring others: a Monitor that was turned on has its controls back. A Monitor that goes on saying Off for a moment after being turned on keeps its Off card until the open panel asks again, within three seconds.
-- The Inputs to choose from are the ones the Monitor has itself reported, not the ones SammyDeck ships with: a name that was never seen on this Monitor may be one it refuses.
-- An Unavailable control is greyed and has a dash for a value. Unavailable Mute greys the button.
-- A reading that was asked for before a change made from the panel is dropped whole, not merged; the next one is at most three seconds away.
+- Power is asked first. A Monitor that says Off is asked nothing else. A Monitor without Power is taken to be on and has no power button; one whose Power is Unavailable is taken to be on and has it greyed.
+- Mute, power and Input answer with the whole card, asked for again after the change, since one change can bring others: a Monitor that was turned on has its controls back. A Monitor that goes on saying Off for a moment after being turned on keeps its Off card until the open panel next asks it.
+- The Inputs to choose from are the ones the Monitor has itself reported, not the ones SammyDeck ships with: a name that was never seen on this Monitor may be one it refuses. Whether there is a choice at all is decided in `QuickPanel`, not in the interface.
+- An Unavailable control is greyed and has a dash for a value. Unavailable Mute or Power greys the button. Mute sits with the volume slider, and on a row of its own on a Monitor that has no volume.
+- A reading that was asked for before a change made from the panel is dropped whole, not merged; the open panel asks again soon after.
+- That a change was not taken is said on the card until the card is next told what to show.
 - The fake Monitor already could be Off (it reports what it was last told) and stops when dropped. What it gained is `refuse`, to make a method it has Unavailable.
-- An open panel now asks each Monitor five things every three seconds, one after the other on one connection.
+- An open panel now asks each Monitor five things, one after the other, and again three seconds after the slowest Monitor has answered or failed to. An Unreachable Monitor takes several seconds to fail, so with one among them every card is that much less fresh.
 
-Not verified: everything in the app itself (the look of the card, the buttons, the Input choice, Turkish), and a real Monitor: volume, mute, off, on.
+Found in review and fixed: Mute vanished with a missing or Unavailable volume; a "did not take that" line stayed on the card for good; Unavailable Power was a live button; a learned-values file that could not be read took the whole card with it; two tests passed with the behaviour they name broken.
+
+Known and left: a Monitor whose access token is gone from the credential store shows the error's own English text and no hint to pair again, which is what would fix it.
+
+Not verified: everything in the app itself (the look of the card, the buttons, the Input choice, Turkish), and a real Monitor: volume, mute, off, on. Still open from SYK-05, on the same window: that Esc and a click outside close the panel, and that it opens over a full-screen app.

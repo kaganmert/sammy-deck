@@ -1,7 +1,7 @@
 /**
  * The Quick Panel in a browser, with a stand-in for the app's Rust side, for
  * working on how it looks: `pnpm dev`, then open /preview.html. `?show=` takes
- * `off`, `unreachable`, `ended`, `problem`, `partly`, `asking`, `none` and
+ * `off`, `unreachable`, `ended`, `problem`, `partly`, `greyed`, `asking`, `none` and
  * `unreadable` for the other things the panel can show, and `&in=tr` shows
  * them in Turkish. This is not part of the app.
  */
@@ -27,8 +27,8 @@ const on: State = {
   brightness: { exists: true, value: { value: 35, min: 0, max: 50 } },
   volume: { exists: true, value: { value: 15, min: 0, max: 100 } },
   mute: { exists: true, value: false },
-  input: { exists: true, value: { showing: "Display Port", known: ["Display Port"] } },
-  canBeTurnedOff: true,
+  input: { exists: true, value: { showing: "Display Port", choices: [] } },
+  power: { exists: true, value: true },
 };
 
 /** What the second card shows, which is the one that differs. */
@@ -38,13 +38,23 @@ const others: Record<string, State> = {
   ended: { is: "pairingEnded" },
   problem: { is: "problem", reason: "the access token for this Monitor is missing from the credential store" },
   asking: { is: "asking" },
-  // A model without sound, with a Brightness that is Unavailable right now.
+  // A model that can be muted and has no volume to set, with everything else
+  // Unavailable right now.
   partly: {
     ...on,
     brightness: { exists: true, value: null },
     volume: { exists: false, value: null },
-    mute: { exists: false, value: null },
     input: { exists: true, value: null },
+    power: { exists: true, value: null },
+  },
+  // Everything Unavailable right now.
+  greyed: {
+    is: "on",
+    brightness: { exists: true, value: null },
+    volume: { exists: true, value: null },
+    mute: { exists: true, value: null },
+    input: { exists: true, value: null },
+    power: { exists: true, value: null },
   },
 };
 
@@ -57,7 +67,7 @@ const cards: Card[] = [
       ...on,
       brightness: { exists: true, value: { value: 12, min: 0, max: 50 } },
       mute: { exists: true, value: true },
-      input: { exists: true, value: { showing: "HDMI1", known: ["Display Port", "HDMI1"] } },
+      input: { exists: true, value: { showing: "HDMI1", choices: ["Display Port", "HDMI1"] } },
     },
   },
 ];

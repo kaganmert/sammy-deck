@@ -29,14 +29,16 @@ pub struct Level {
     pub max: i64,
 }
 
-/// The Input a Monitor is showing, among the ones it is known to have.
+/// The Input a Monitor is showing, and the ones there are to choose from.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Input {
+pub struct Inputs {
     /// The Input the Monitor is showing.
     pub showing: String,
-    /// Every Input the Monitor has itself reported, this one included. A
-    /// Monitor does not list its Inputs, so there may be more.
-    pub known: Vec<String>,
+    /// The Inputs to choose from, the one showing included: every Input the
+    /// Monitor has itself reported, once it has reported more than one. A
+    /// Monitor does not list its Inputs, so until then there is nothing to
+    /// choose from, and there may always be more than these.
+    pub choices: Vec<String>,
 }
 
 /// What a card has for one Capability.
@@ -72,9 +74,10 @@ pub struct Controls {
     /// Whether the Monitor's sound is muted.
     pub mute: Control<bool>,
     /// The Input the Monitor is showing.
-    pub input: Control<Input>,
-    /// Whether the Monitor can be turned off from here.
-    pub can_be_turned_off: bool,
+    pub input: Control<Inputs>,
+    /// What turns the Monitor off. It has no value to show: a Monitor with
+    /// this card is on.
+    pub power: Control<()>,
 }
 
 /// What a card shows of its Monitor.
@@ -124,7 +127,7 @@ impl Slider {
     }
 
     /// This slider's control among `controls`.
-    fn of(self, controls: &mut Controls) -> &mut Control<Level> {
+    fn control_in(self, controls: &mut Controls) -> &mut Control<Level> {
         match self {
             Self::Brightness => &mut controls.brightness,
             Self::Volume => &mut controls.volume,
@@ -152,7 +155,7 @@ pub struct QuickPanel {
 #[derive(Default)]
 struct Known {
     /// Held while a change is on its way to the Monitor, so there is one at a time.
-    turn: tokio::sync::Mutex<()>,
+    changing: tokio::sync::Mutex<()>,
     /// Counts the positions each slider was moved to. The highest is the latest.
     brightness_positions: AtomicU64,
     volume_positions: AtomicU64,
@@ -264,7 +267,7 @@ impl QuickPanel {
         let range = slider.range();
         let known = self.known(monitor_id);
         let this = known.positions(slider).fetch_add(1, Ordering::SeqCst) + 1;
-        let _turn = known.turn.lock().await;
+        let _changing = known.changing.lock().await;
         if known.positions(slider).load(Ordering::SeqCst) != this {
             return Ok(None);
         }
@@ -276,9 +279,9 @@ impl QuickPanel {
             .await?;
         let answered = level(answered, range);
         let mut shown = lock(&known.shown);
-        shown.changes += 1;
         if let (State::On(controls), Some(level)) = (&mut shown.state, answered) {
-            *slider.of(controls) = Control::At(level);
+            *slider.control_in(controls) = Control::At(level);
+            shown.changes += 1;
         }
         Ok(answered)
     }
@@ -299,8 +302,9 @@ impl QuickPanel {
             .await
     }
 
-    /// Makes a Monitor show one of the Inputs it is known to have, and tells
-    /// what its card shows then.
+    /// Makes a Monitor show another Input, and tells what its card shows then.
+    /// The card offers the Inputs the Monitor has reported; one it has not is
+    /// sent all the same, and it is the Monitor that refuses it.
     pub async fn show_input(&self, monitor_id: &str, input: &str) -> Result<Card> {
         self.change(
             monitor_id,
@@ -320,13 +324,15 @@ impl QuickPanel {
         value: Value,
     ) -> Result<Card> {
         let known = self.known(monitor_id);
-        let _turn = known.turn.lock().await;
         let monitor = self.monitor(monitor_id)?;
-        self.store
-            .open(&monitor)?
-            .change(capability, &Change::To(value))
-            .await?;
-        lock(&known.shown).changes += 1;
+        {
+            let _changing = known.changing.lock().await;
+            self.store
+                .open(&monitor)?
+                .change(capability, &Change::To(value))
+                .await?;
+            lock(&known.shown).changes += 1;
+        }
         self.ask(&monitor).await;
         Ok(self.card_of(&monitor))
     }
@@ -394,14 +400,26 @@ impl QuickPanel {
             ),
             input: {
                 let showing = control(client.read(input).await)?;
-                // Asked for after the reading, which is what makes an Input known.
-                let known = self.store.seen_values(&monitor.id, input)?;
+                // Looked up after the reading, which is what makes an Input
+                // known. If what was learned cannot be read, there is nothing
+                // to choose from, and the card is none the worse.
+                let reported = self
+                    .store
+                    .seen_values(&monitor.id, input)
+                    .unwrap_or_default();
                 showing.understood_as(|value| match value {
-                    Value::Choice(showing) => Some(Input { showing, known }),
+                    Value::Choice(showing) => Some(Inputs {
+                        choices: if reported.len() > 1 && reported.contains(&showing) {
+                            reported
+                        } else {
+                            Vec::new()
+                        },
+                        showing,
+                    }),
                     _ => None,
                 })
             },
-            can_be_turned_off: power != Control::Missing,
+            power: power.understood_as(|_| Some(())),
         }))
     }
 

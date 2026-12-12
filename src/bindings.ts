@@ -20,8 +20,8 @@ export const commands = {
 	/** Turns a Monitor on, or off. Answers with what the Monitor's card shows then. */
 	turn: (monitorId: string, on: boolean, options?: InvokeOptions) => __TAURI_INVOKE<Card_Serialize>("turn", { monitorId, on }, options),
 	/**
-	 * Makes a Monitor show one of the Inputs it is known to have. Answers with
-	 * what the Monitor's card shows then.
+	 * Makes a Monitor show another Input. Answers with what the Monitor's card
+	 * shows then.
 	 */
 	showInput: (monitorId: string, input: string, options?: InvokeOptions) => __TAURI_INVOKE<Card_Serialize>("show_input", { monitorId, input }, options),
 	/** The language the interface is in. */
@@ -115,10 +115,13 @@ export type Control_Serialize<T> = {
 	value: T | null,
 };
 
-/**  The Input a Monitor is showing, among the ones it has itself reported. */
-export type Input = {
+/**
+ *  The Input a Monitor is showing, and the ones there are to choose from,
+ *  which is none until the Monitor has reported more than one.
+ */
+export type Inputs = {
 	showing: string,
-	known: string[],
+	choices: string[],
 };
 
 /**  The languages the interface is in. */
@@ -157,14 +160,24 @@ export type State = State_Serialize | State_Deserialize;
 /**  What a card shows of its Monitor. */
 export type State_Deserialize = 
 /**  Nothing yet: the Monitor is being asked for the first time. */
-{ is: "asking" } | { is: "on"; brightness: Control_Deserialize<Level>; volume: Control_Deserialize<Level>; mute: Control_Deserialize<boolean>; input: Control_Deserialize<Input>; canBeTurnedOff: boolean } | { is: "off" } | { is: "unreachable" } | { is: "pairingEnded" } | 
+{ is: "asking" } | { is: "on"; brightness: Control_Deserialize<Level>; volume: Control_Deserialize<Level>; mute: Control_Deserialize<boolean>; input: Control_Deserialize<Inputs>; 
+/**
+ *  What turns the Monitor off. Its value says nothing more than that
+ *  the Monitor is on.
+ */
+power: Control_Deserialize<boolean> } | { is: "off" } | { is: "unreachable" } | { is: "pairingEnded" } | 
 /**  The Monitor could not be asked, for the reason given. */
 { is: "problem"; reason: string };
 
 /**  What a card shows of its Monitor. */
 export type State_Serialize = 
 /**  Nothing yet: the Monitor is being asked for the first time. */
-{ is: "asking" } | { is: "on"; brightness: Control_Serialize<Level>; volume: Control_Serialize<Level>; mute: Control_Serialize<boolean>; input: Control_Serialize<Input>; canBeTurnedOff: boolean } | { is: "off" } | { is: "unreachable" } | { is: "pairingEnded" } | 
+{ is: "asking" } | { is: "on"; brightness: Control_Serialize<Level>; volume: Control_Serialize<Level>; mute: Control_Serialize<boolean>; input: Control_Serialize<Inputs>; 
+/**
+ *  What turns the Monitor off. Its value says nothing more than that
+ *  the Monitor is on.
+ */
+power: Control_Serialize<boolean> } | { is: "off" } | { is: "unreachable" } | { is: "pairingEnded" } | 
 /**  The Monitor could not be asked, for the reason given. */
 { is: "problem"; reason: string };
 

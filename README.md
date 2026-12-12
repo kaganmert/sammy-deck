@@ -167,7 +167,7 @@ SAMMY_DECK_CONFIG_DIR=/tmp/sammy-dev SAMMY_DECK_SECRETS=file pnpm tauri dev
 
 Click the icon in the menu bar. Dragging a slider changes the fake monitor, and `sammy brightness 10` in the other terminal shows up in the open panel within a few seconds. `sammy power off` there makes the card say Off; stopping the fake monitor makes it say Unreachable.
 
-To work on how the Quick Panel looks without the app at all, run `pnpm dev` and open `http://localhost:1420/preview.html` in a browser. A stand-in answers for the Rust side. `?show=off`, `unreachable`, `ended`, `problem`, `partly`, `asking`, `none` and `unreadable` show the panel's other states, and `&in=tr` shows them in Turkish.
+To work on how the Quick Panel looks without the app at all, run `pnpm dev` and open `http://localhost:1420/preview.html` in a browser. A stand-in answers for the Rust side. `?show=off`, `unreachable`, `ended`, `problem`, `partly`, `greyed`, `asking`, `none` and `unreadable` show the panel's other states, and `&in=tr` shows them in Turkish.
 
 ## Adding a command
 
