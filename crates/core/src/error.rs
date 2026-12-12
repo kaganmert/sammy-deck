@@ -14,6 +14,14 @@ pub enum Error {
         source: reqwest::Error,
     },
 
+    /// The Monitor said who it is and did not answer IP Control, which it only
+    /// does while IP Remote is turned on in its network settings.
+    #[error("{host} is a Monitor, but IP Remote is turned off on it")]
+    IpRemoteOff {
+        /// The host that was tried.
+        host: String,
+    },
+
     /// Something answered at the address, but not as a Samsung monitor would.
     #[error("{host} did not identify itself as a Samsung monitor")]
     NotAMonitor {

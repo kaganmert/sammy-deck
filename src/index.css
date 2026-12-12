@@ -51,6 +51,11 @@
   --panel: transparent;
 }
 
+/* The Deck is an ordinary window, with the system's own window background. */
+:root[data-window="deck"] body {
+  background: Canvas;
+}
+
 html,
 body {
   background: transparent;

@@ -10,7 +10,7 @@ SammyDeck is not affiliated with Samsung.
 
 Early. What works today is the `sammy` command: finding monitors on the network, pairing, and reading or changing what a monitor reports (Brightness, picture, sound, input, power). It has been tried on one model, a ViewFinity S9 (LS27C902), where everything was read and Brightness, volume, mute and power were changed.
 
-The desktop app has its first piece: an icon in the macOS menu bar that opens the Quick Panel, with a card for each paired monitor: Brightness, volume and mute, the input it is showing, and power. It has no way to pair yet, so pair with `sammy pair` first. `.scratch/local-monitor-control/spec.md` describes where this is going.
+The desktop app has its first pieces. An icon in the macOS menu bar opens the Quick Panel, with a card for each paired monitor: Brightness, volume and mute, the input it is showing, and power. A right click on the icon opens the Deck, a window that finds the monitors on the network, pairs with one, and forgets one. `.scratch/local-monitor-control/spec.md` describes where this is going.
 
 ## The `sammy` command
 
@@ -103,7 +103,7 @@ SammyDeck assumes the network your monitor is on is one you trust.
 ```
 src/                  React + TypeScript frontend (Vite, Tailwind, shadcn/ui)
 src/bindings.ts       Generated typed client for the Rust commands. Do not edit.
-src/preview.ts        The Quick Panel in a browser, with a stand-in for the Rust side
+src/preview.ts        The Quick Panel and the Deck in a browser, with a stand-in for the Rust side
 src-tauri/            Tauri shell: the menu bar icon, the windows, and the commands exposed to the frontend
 crates/core/          Everything that talks to a monitor, independent of Tauri
 crates/cli/           The sammy command
@@ -113,7 +113,7 @@ GLOSSARY.md           The project's vocabulary
 docs/adr/             Decisions and why they were made
 ```
 
-`src-tauri` is a thin bridge: a command takes its arguments, calls into `crates/core`, and returns the result. Keep logic in `crates/core` so it can be tested without the app. What the Quick Panel shows and does is in `crates/core` too (`QuickPanel`), tested against the fake monitor; the interface draws it and follows the pointer.
+`src-tauri` is a thin bridge: a command takes its arguments, calls into `crates/core`, and returns the result. Keep logic in `crates/core` so it can be tested without the app. What the Quick Panel and the Deck show and do is in `crates/core` too (`QuickPanel`, `Deck`), tested against the fake monitor; the interface draws it and follows the pointer.
 
 ## Requirements
 
@@ -159,20 +159,22 @@ If your monitor behaves differently from the fake one, that is worth an issue: t
 
 ### The app without a monitor
 
-The app honours the same variables, so with the fake monitor running and paired as above:
+The app honours the same variables, so with the fake monitor running:
 
 ```sh
 SAMMY_DECK_CONFIG_DIR=/tmp/sammy-dev SAMMY_DECK_SECRETS=file pnpm tauri dev
 ```
 
+Right-click the icon in the menu bar and choose Open Deck. Add Monitor lists the fake monitor, and pairing with it is approved at once, since nobody sits in front of it.
+
 Click the icon in the menu bar. Dragging a slider changes the fake monitor, and `sammy brightness 10` in the other terminal shows up in the open panel within a few seconds. `sammy power off` there makes the card say Off; stopping the fake monitor makes it say Unreachable.
 
-To work on how the Quick Panel looks without the app at all, run `pnpm dev` and open `http://localhost:1420/preview.html` in a browser. A stand-in answers for the Rust side. `?show=off`, `unreachable`, `ended`, `problem`, `partly`, `greyed`, `asking`, `none` and `unreadable` show the panel's other states, and `&in=tr` shows them in Turkish.
+To work on how the Quick Panel looks without the app at all, run `pnpm dev` and open `http://localhost:1420/preview.html` in a browser. A stand-in answers for the Rust side. `?show=off`, `unreachable`, `ended`, `problem`, `partly`, `greyed`, `asking`, `none` and `unreadable` show the panel's other states. `?window=deck` shows the Deck, and there `&show=add`, `none`, `forget`, `waiting`, `paired`, `ipRemoteOff` and `notApproved` show its other pages. `&in=tr` shows either in Turkish.
 
 ## Adding a command
 
 1. Put the logic in `crates/core`, with tests.
-2. Add a `#[tauri::command]` function in `src-tauri/src/lib.rs` that calls it, and list it in `collect_commands![...]`.
+2. Add a `#[tauri::command]` function in `src-tauri/src` that calls it (in `lib.rs`, or in the module of the window it belongs to), and list it in `collect_commands![...]` in `lib.rs`.
 3. Run `pnpm bindings`, then call it from the frontend as `commands.yourCommand(...)`.
 
 ## Builds

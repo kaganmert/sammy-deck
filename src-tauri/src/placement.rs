@@ -19,6 +19,21 @@ impl Area {
     }
 }
 
+impl Area {
+    /// Whether the point is in the area. An area ends just before the one
+    /// that starts at its right or bottom edge.
+    fn holds(self, x: f64, y: f64) -> bool {
+        x >= self.x && x < self.right() && y >= self.y && y < self.bottom()
+    }
+}
+
+/// Which of `displays` the icon is on: the one that holds its centre. An icon
+/// in a menu bar sticks out a little above the Display it is on.
+pub fn display_of(icon: Area, displays: &[Area]) -> Option<usize> {
+    let (x, y) = (icon.x + icon.width / 2.0, icon.y + icon.height / 2.0);
+    displays.iter().position(|display| display.holds(x, y))
+}
+
 /// The top left corner for a panel of `width` by `height` opened from `icon`.
 ///
 /// The panel is centred on the icon and hangs `gap` below it, and is then moved
@@ -115,5 +130,75 @@ mod tests {
         let corner = beside_icon(icon_at(1000.0, 0.0), 320.0, 2000.0, UNDER_A_MENU_BAR, 6.0);
 
         assert_eq!(corner, (852.0, 30.0));
+    }
+
+    /// Three Displays side by side and below one another, as their corners and
+    /// sizes are reported: a wide one, a small one below it, a tall one to the
+    /// right that starts higher up.
+    const WIDE: Area = Area {
+        x: 0.0,
+        y: 0.0,
+        width: 5120.0,
+        height: 2880.0,
+    };
+    const BELOW: Area = Area {
+        x: 1664.0,
+        y: 3652.0,
+        width: 3456.0,
+        height: 2234.0,
+    };
+    const TALL: Area = Area {
+        x: 5120.0,
+        y: -1468.0,
+        width: 2880.0,
+        height: 5120.0,
+    };
+
+    #[test]
+    fn an_icon_is_on_the_display_whose_area_holds_its_centre() {
+        let icon = Area {
+            x: 3954.0,
+            y: -2.0,
+            width: 76.0,
+            height: 66.0,
+        };
+
+        assert_eq!(display_of(icon, &[WIDE, BELOW, TALL]), Some(0));
+    }
+
+    #[test]
+    fn an_icon_in_the_menu_bar_of_another_display_is_on_that_display() {
+        let icon = Area {
+            x: 7600.0,
+            y: -1470.0,
+            width: 76.0,
+            height: 66.0,
+        };
+
+        assert_eq!(display_of(icon, &[WIDE, BELOW, TALL]), Some(2));
+    }
+
+    #[test]
+    fn an_icon_where_two_displays_meet_is_on_the_one_that_starts_there() {
+        let icon = Area {
+            x: 5082.0,
+            y: -2.0,
+            width: 76.0,
+            height: 66.0,
+        };
+
+        assert_eq!(display_of(icon, &[WIDE, BELOW, TALL]), Some(2));
+    }
+
+    #[test]
+    fn an_icon_that_is_on_no_display_is_on_none() {
+        let icon = Area {
+            x: 100.0,
+            y: 3000.0,
+            width: 76.0,
+            height: 66.0,
+        };
+
+        assert_eq!(display_of(icon, &[WIDE, BELOW, TALL]), None);
     }
 }

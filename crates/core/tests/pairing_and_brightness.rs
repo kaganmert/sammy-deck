@@ -112,6 +112,23 @@ async fn a_declined_pairing_is_reported_and_nothing_is_stored() {
 }
 
 #[tokio::test]
+async fn pairing_with_a_monitor_that_has_ip_remote_off_says_that_it_is_off() {
+    let monitor = FakeMonitor::start(Options {
+        ip_remote: false,
+        ..Options::default()
+    })
+    .await
+    .unwrap();
+    let dir = TempDir::new().unwrap();
+    let store = store_in(&dir);
+
+    let outcome = store.pair(address_of(&monitor), WAIT).await;
+
+    assert!(matches!(outcome, Err(Error::IpRemoteOff { .. })));
+    assert_eq!(store.monitors().unwrap(), vec![]);
+}
+
+#[tokio::test]
 async fn brightness_is_read_from_the_monitor() {
     let monitor = FakeMonitor::start(Options {
         brightness: 35,

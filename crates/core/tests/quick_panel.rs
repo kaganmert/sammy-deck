@@ -439,6 +439,25 @@ async fn next(shown: &mut UnboundedReceiver<Vec<Card>>) -> Vec<Card> {
         .expect("the panel was closed")
 }
 
+/// The first thing the panel shows that `is_it` holds for. Gives up after a
+/// while, so that a panel that never shows it fails the test.
+async fn next_that(
+    shown: &mut UnboundedReceiver<Vec<Card>>,
+    is_it: impl Fn(&[Card]) -> bool,
+) -> Vec<Card> {
+    let looking = async {
+        loop {
+            let cards = next(shown).await;
+            if is_it(&cards) {
+                return cards;
+            }
+        }
+    };
+    tokio::time::timeout(WAIT * 4, looking)
+        .await
+        .expect("the panel never showed what was waited for")
+}
+
 /// What the panel shows once the first Monitor in it has answered.
 async fn next_answered(shown: &mut UnboundedReceiver<Vec<Card>>) -> Vec<Card> {
     let mut cards = next(shown).await;
@@ -553,6 +572,40 @@ async fn an_open_panel_shows_the_controls_again_once_the_monitor_says_it_is_on()
 
     assert_eq!(while_off, vec![card("uuid:desk", "Desk", State::Off)]);
     assert_eq!(later, vec![card("uuid:desk", "Desk", as_it_starts(25))]);
+}
+
+#[tokio::test]
+async fn an_open_panel_gains_a_card_when_a_monitor_is_paired_and_loses_it_when_it_is_forgotten() {
+    let (_desk, dir, panel) = desk().await;
+    let panel = Arc::new(panel);
+    let shelf = FakeMonitor::start(monitor_named("Shelf", "uuid:shelf", 40))
+        .await
+        .unwrap();
+    // The Deck pairs and forgets through a store of its own, on the same files.
+    let decks_store = store_in(&dir);
+
+    let (open, mut shown) = opened(&panel);
+    let before = next_answered(&mut shown).await;
+    pair(&decks_store, &shelf).await;
+    let with_shelf = next_that(&mut shown, |cards| {
+        cards.len() == 2 && cards[1].state != State::Asking
+    })
+    .await;
+    decks_store.forget("uuid:shelf").unwrap();
+    let without_shelf = next_that(&mut shown, |cards| cards.len() == 1).await;
+    panel.close();
+    open.await.unwrap();
+
+    let desk_only = vec![card("uuid:desk", "Desk", as_it_starts(25))];
+    assert_eq!(before, desk_only);
+    assert_eq!(
+        with_shelf,
+        vec![
+            card("uuid:desk", "Desk", as_it_starts(25)),
+            card("uuid:shelf", "Shelf", as_it_starts(40)),
+        ]
+    );
+    assert_eq!(without_shelf, desk_only);
 }
 
 #[tokio::test]

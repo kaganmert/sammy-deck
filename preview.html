@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>SammyDeck: the Quick Panel in a browser</title>
+    <title>SammyDeck in a browser</title>
     <style>
       /* Stands in for the window: its width, and something behind it to see through to. */
       html {
@@ -15,7 +15,7 @@
           background: linear-gradient(135deg, #1d2430, #3a2f2a) fixed !important;
         }
       }
-      body {
+      html[data-preview="panel"] body {
         width: 320px;
         margin: 24px !important;
         border-radius: 14px;
@@ -24,7 +24,7 @@
         box-shadow: 0 10px 40px rgb(0 0 0 / 0.3);
       }
       @media (prefers-color-scheme: dark) {
-        body {
+        html[data-preview="panel"] body {
           background: rgb(40 40 40 / 0.72) !important;
         }
       }

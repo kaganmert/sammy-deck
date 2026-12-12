@@ -7,13 +7,15 @@
 //! Monitors are controlled over the local network only (see
 //! `docs/adr/0001-local-network-only.md`). [`PairingStore`] is the way in: it
 //! finds the Monitors on the network, pairs with one, remembers the Pairing, and
-//! hands out a [`PairedClient`] to control it.
+//! hands out a [`PairedClient`] to control it. [`QuickPanel`] and [`Deck`] are
+//! what the app's two windows show and do.
 
 #![deny(missing_docs)]
 
 mod brightness;
 mod capability;
 mod client;
+mod deck;
 mod device_info;
 mod discovery;
 mod error;
@@ -26,6 +28,7 @@ mod tls;
 pub use brightness::Brightness;
 pub use capability::{Capability, Change, Kind, Reading, Value};
 pub use client::{AccessToken, Address, GrantedPairing, MonitorClient};
+pub use deck::{Deck, Found, PairingAttempt};
 pub use device_info::MonitorInfo;
 pub use discovery::{DiscoveredMonitor, Discovery, MDNS_PORT_VARIABLE};
 pub use error::{Error, Result};

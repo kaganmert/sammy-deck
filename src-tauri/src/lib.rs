@@ -1,13 +1,14 @@
 //! The SammyDeck app: an icon in the menu bar or system tray that opens the
-//! Quick Panel. Everything that decides something is in `sammy_deck_core`; this
+//! Quick Panel and, from its menu, the Deck. Everything that decides something is in `sammy_deck_core`; this
 //! crate puts it on the desktop and passes commands on.
 
+mod deck;
 mod panel;
 mod placement;
 
 use std::sync::Arc;
 
-use sammy_deck_core::{PairingStore, QuickPanel};
+use sammy_deck_core::{Deck, PairingStore, QuickPanel};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use specta_typescript::Typescript;
@@ -18,6 +19,7 @@ use tauri_specta::{Builder, Event, collect_commands, collect_events};
 
 use crate::placement::Area;
 
+const OPEN_DECK: &str = "open-deck";
 const QUIT: &str = "quit";
 
 /// Where a range stands, with the two ends of its scale.
@@ -92,6 +94,23 @@ pub enum Language {
     English,
     #[serde(rename = "tr")]
     Turkish,
+}
+
+/// The icon's menu, the one piece of text the interface does not draw.
+impl Language {
+    fn open_deck(self) -> &'static str {
+        match self {
+            Self::English => "Open Deck",
+            Self::Turkish => "Deck'i Aç",
+        }
+    }
+
+    fn quit(self) -> &'static str {
+        match self {
+            Self::English => "Quit SammyDeck",
+            Self::Turkish => "SammyDeck'ten Çık",
+        }
+    }
 }
 
 impl Language {
@@ -290,9 +309,16 @@ fn specta_builder() -> Builder<tauri::Wry> {
             show_input,
             language,
             close_panel,
-            fit_panel
+            fit_panel,
+            deck::open_deck,
+            deck::paired_monitors,
+            deck::find_monitors,
+            deck::pair_with,
+            deck::pair_at,
+            deck::pair_again,
+            deck::forget
         ])
-        .events(collect_events![PanelShown])
+        .events(collect_events![PanelShown, deck::DeckOpened])
 }
 
 /// Writes the typed TypeScript client for the commands to `src/bindings.ts`.
@@ -308,8 +334,14 @@ fn export_bindings(builder: &Builder<tauri::Wry>) {
 /// The menu bar or system tray icon: a click opens the Quick Panel, a right
 /// click opens a menu.
 fn add_icon(app: &AppHandle) -> tauri::Result<()> {
-    let quit = MenuItemBuilder::with_id(QUIT, quit_label()).build(app)?;
-    let menu = MenuBuilder::new(app).item(&quit).build()?;
+    let language = Language::of_the_system();
+    let open_deck = MenuItemBuilder::with_id(OPEN_DECK, language.open_deck()).build(app)?;
+    let quit = MenuItemBuilder::with_id(QUIT, language.quit()).build(app)?;
+    let menu = MenuBuilder::new(app)
+        .item(&open_deck)
+        .separator()
+        .item(&quit)
+        .build()?;
     // macOS recolours a template to suit the menu bar. Elsewhere the mark would
     // be black on whatever the tray is, so the app's own icon stands in.
     #[cfg(target_os = "macos")]
@@ -321,7 +353,9 @@ fn add_icon(app: &AppHandle) -> tauri::Result<()> {
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| {
-            if event.id() == QUIT {
+            if event.id() == OPEN_DECK {
+                deck::open(app, deck::Page::AsItWas);
+            } else if event.id() == QUIT {
                 app.exit(0);
             }
         })
@@ -356,14 +390,6 @@ fn add_icon(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
-/// "Quit", the one piece of text the interface does not draw.
-fn quit_label() -> &'static str {
-    match Language::of_the_system() {
-        Language::English => "Quit SammyDeck",
-        Language::Turkish => "SammyDeck'ten Çık",
-    }
-}
-
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = specta_builder();
@@ -382,7 +408,11 @@ pub fn run() {
                 app.handle().plugin(tauri_nspanel::init())?;
             }
             app.manage(Arc::new(QuickPanel::new(PairingStore::open_default()?)));
+            // The Deck's own way to the same Pairings. What it changes there,
+            // the Quick Panel finds the next time it looks.
+            app.manage(Deck::new(PairingStore::open_default()?, deck::PAIRING_WAIT));
             panel::create(app.handle())?;
+            deck::create(app.handle())?;
             add_icon(app.handle())?;
             Ok(())
         })
