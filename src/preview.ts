@@ -1,14 +1,24 @@
 /**
- * The Quick Panel in a browser, with a stand-in for the app's Rust side, for
- * working on how it looks: `pnpm dev`, then open /preview.html. `?show=` takes
- * `off`, `unreachable`, `ended`, `problem`, `partly`, `greyed`, `asking`, `none` and
- * `unreadable` for the other things the panel can show, and `&in=tr` shows
- * them in Turkish. This is not part of the app.
+ * The Quick Panel and the Deck in a browser, with a stand-in for the app's Rust
+ * side, for working on how they look: `pnpm dev`, then open /preview.html.
+ *
+ * The Quick Panel: `?show=` takes `off`, `unreachable`, `ended`, `problem`,
+ * `partly`, `greyed`, `asking`, `none` and `unreadable` for the other things
+ * it can show.
+ *
+ * The Deck: `?window=deck`, which opens at the first Monitor. `&show=` takes
+ * `add` for Add Monitor, `none` for no paired Monitor, and `forget`, `waiting`,
+ * `ipRemoteOff`, `notApproved` for what follows a press there.
+ *
+ * `&in=tr` shows either in Turkish. This is not part of the app.
  */
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { events } from "./bindings";
 import type {
   Card_Serialize as Card,
+  Found,
+  Monitor,
+  Pairing,
   PanelShown_Serialize as PanelShown,
   Slider,
   State_Serialize as State,
@@ -21,6 +31,39 @@ const TURNS_ON_AFTER = 1500;
 
 const asked = new URLSearchParams(location.search);
 const show = asked.get("show");
+const inTheDeck = asked.get("window") === "deck";
+// The page frames the Quick Panel as its window does; the Deck fills it.
+document.documentElement.dataset.preview = inTheDeck ? "deck" : "panel";
+
+let paired: Monitor[] =
+  inTheDeck && show === "none"
+    ? []
+    : [
+        { id: "uuid:desk", name: '27" ViewFinity S9 Desk', model: "LS27C902PAUXUF", host: "192.168.1.50" },
+        { id: "uuid:shelf", name: '27" ViewFinity S9 Shelf', model: "LS27C902PAUXUF", host: "192.168.1.51" },
+      ];
+
+const found: Found[] = [
+  { ...paired[0], id: "uuid:desk", name: '27" ViewFinity S9 Desk', model: "LS27C902PAUXUF", host: "192.168.1.50" },
+  { id: "uuid:new", name: '32" Smart Monitor M8', model: "LS32BM801UUXEN", host: "192.168.1.60" },
+  { id: "uuid:tv", name: "Living Room TV", model: "QE55S95BATXXC", host: "192.168.1.70" },
+].map((monitor) => ({
+  ...monitor,
+  ipControlPort: 1516,
+  deviceInfoPort: 8001,
+  paired: paired.some((known) => known.id === monitor.id),
+  untested: !monitor.model.startsWith("LS"),
+}));
+
+/** How a Pairing ends here, and after how long. */
+async function pairing(monitor: Monitor): Promise<Pairing> {
+  await after(show === "waiting" ? 600_000 : 400);
+  if (show === "ipRemoteOff" || show === "notApproved") {
+    return { is: show };
+  }
+  paired = [...paired.filter((known) => known.id !== monitor.id), monitor];
+  return { is: "paired", monitor };
+}
 
 const on: State = {
   is: "on",
@@ -83,13 +126,33 @@ function after(time: number) {
   return new Promise((resolve) => setTimeout(resolve, time));
 }
 
-mockWindows("panel");
+mockWindows(inTheDeck ? "deck" : "panel");
 mockIPC(
   async (command, payload) => {
     if (command === "language") {
       return asked.get("in") === "tr" ? "tr" : "en";
     }
     const said = (payload ?? {}) as Record<string, unknown>;
+    switch (command) {
+      case "paired_monitors":
+        return paired;
+      case "find_monitors":
+        await after(300);
+        return found;
+      case "pair_with": {
+        const { id, name, model, host } = said.found as Found;
+        return pairing({ id, name, model, host });
+      }
+      case "pair_at": {
+        const host = (said.typed as string).trim();
+        return /^[\w.-]+$/.test(host)
+          ? pairing({ id: `uuid:${host}`, name: "Monitor", model: "LS27C902PAUXUF", host })
+          : { is: "notAnAddress" };
+      }
+      case "forget":
+        paired = paired.filter((known) => known.id !== said.monitorId);
+        return null;
+    }
     const card = cards.find((card) => card.monitorId === said.monitorId);
     if (!card) {
       return null;
@@ -129,5 +192,25 @@ mockIPC(
 
 await import("./main");
 
-// The panel starts listening once it is drawn.
-setTimeout(() => void events.panelShown.emit(shown()), 100);
+/** Presses the first button with these words on it, as somebody would. */
+function press(...labels: string[]) {
+  const buttons = [...document.querySelectorAll("button")];
+  buttons.find((button) => labels.some((label) => button.textContent?.trim() === label))?.click();
+}
+
+// Either window starts listening once it is drawn.
+setTimeout(() => {
+  if (!inTheDeck) {
+    void events.panelShown.emit(shown());
+    return;
+  }
+  void events.deckOpened.emit({ page: show === null || show === "forget" ? "monitors" : "addMonitor" });
+  // What follows a press, for the pages that only show after one.
+  setTimeout(() => {
+    if (show === "forget") {
+      press("Forget…", "Unut…");
+    } else if (show === "waiting" || show === "ipRemoteOff" || show === "notApproved") {
+      press("Pair", "Eşleş");
+    }
+  }, 600);
+}, 100);

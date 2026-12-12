@@ -233,6 +233,10 @@ pub struct Options {
     pub brightness: u8,
     /// Whether the imaginary person in front of the monitor approves pairing prompts.
     pub approves_pairing: bool,
+    /// Whether IP Remote is turned on in the monitor's network settings. With
+    /// it off the monitor still says who it is and is found on the network,
+    /// and nothing answers on its IP Control port.
+    pub ip_remote: bool,
     /// Port for IP Control; 0 picks a free one.
     pub ip_control_port: u16,
     /// Port for device info; 0 picks a free one.
@@ -263,6 +267,7 @@ impl Default for Options {
             model: "LS27C902PAUXUF".to_owned(),
             brightness: 25,
             approves_pairing: true,
+            ip_remote: true,
             ip_control_port: 0,
             device_info_port: 0,
             mdns_port: None,
@@ -499,11 +504,17 @@ impl Listening {
             .map(|mdns_port| announce(&options, mdns_port, ip_control_port, device_info_port))
             .transpose()?;
 
-        let ip_control_server = tokio::spawn(serve_ip_control(
-            ip_control,
-            certificate.0.clone(),
-            inner.clone(),
-        ));
+        let ip_control_server = if options.ip_remote {
+            tokio::spawn(serve_ip_control(
+                ip_control,
+                certificate.0.clone(),
+                inner.clone(),
+            ))
+        } else {
+            // The port is the monitor's still, and closed.
+            drop(ip_control);
+            tokio::spawn(async {})
+        };
         let device_info_app = Router::new()
             .route("/api/v2/", get(device_info_request))
             .with_state(inner.clone());

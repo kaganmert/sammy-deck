@@ -42,6 +42,18 @@ impl Address {
         }
     }
 
+    /// The address somebody typed, on the standard ports: an IP address or a
+    /// host name, with or without space around it. `None` for anything else,
+    /// such as nothing at all or a whole URL.
+    pub fn typed(text: &str) -> Option<Self> {
+        let host = text.trim();
+        let is_a_host = !host.is_empty()
+            && host
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-');
+        is_a_host.then(|| Self::new(host))
+    }
+
     fn default_ip_control_port() -> u16 {
         Self::IP_CONTROL_PORT
     }
@@ -257,6 +269,39 @@ mod tests {
         let token = AccessToken::new("s3cret");
 
         assert_eq!(format!("{token:?}"), "AccessToken(..)");
+    }
+
+    #[test]
+    fn a_typed_address_is_the_host_without_the_space_around_it() {
+        assert_eq!(
+            Address::typed("  192.168.1.50\n"),
+            Some(Address::new("192.168.1.50"))
+        );
+    }
+
+    #[test]
+    fn a_typed_address_can_be_a_name() {
+        assert_eq!(
+            Address::typed("monitor.local"),
+            Some(Address::new("monitor.local"))
+        );
+    }
+
+    #[test]
+    fn nothing_typed_is_not_an_address() {
+        assert_eq!(Address::typed("   "), None);
+    }
+
+    #[test]
+    fn something_that_is_more_than_a_host_is_not_an_address() {
+        assert_eq!(
+            (
+                Address::typed("http://192.168.1.50/"),
+                Address::typed("192.168.1.50:1516"),
+                Address::typed("my monitor"),
+            ),
+            (None, None, None)
+        );
     }
 
     #[test]

@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from "react";
 import { commands, events } from "@/bindings";
 import type { Card_Serialize as Card, PanelShown_Serialize as PanelShown } from "@/bindings";
 import { words } from "@/i18n";
-import { Command } from "./Command";
 import { MonitorCard } from "./MonitorCard";
 
 /** The Quick Panel: a card for each paired Monitor. */
@@ -72,10 +71,13 @@ function Content({ shown, show }: { shown: PanelShown | null; show: (card: Card)
     return (
       <Note>
         <span className="block font-semibold text-foreground">{words.noMonitors}</span>
-        <span className="mt-1 block">{words.pairFromTerminal}</span>
-        <span className="block">
-          <Command>sammy pair</Command>
-        </span>
+        <button
+          type="button"
+          className="mt-2 rounded-full bg-primary px-3 text-[12px] leading-6 font-medium text-white active:opacity-70"
+          onClick={() => void commands.openDeck("addMonitor")}
+        >
+          {words.addMonitor}
+        </button>
       </Note>
     );
   }

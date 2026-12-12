@@ -30,10 +30,26 @@ export const commands = {
 	closePanel: (options?: InvokeOptions) => __TAURI_INVOKE<void>("close_panel", undefined, options),
 	/** Makes the Quick Panel's window as tall as its content, in logical pixels. */
 	fitPanel: (height: number | null, options?: InvokeOptions) => __TAURI_INVOKE<void>("fit_panel", { height }, options),
+	/** Opens the Deck at `page`. */
+	openDeck: (page: Page, options?: InvokeOptions) => __TAURI_INVOKE<void>("open_deck", { page }, options),
+	/** The Monitors this computer is paired with, by name. */
+	pairedMonitors: (options?: InvokeOptions) => __TAURI_INVOKE<Monitor[]>("paired_monitors", undefined, options),
+	/** The Monitors that answer on the local network, by name. */
+	findMonitors: (options?: InvokeOptions) => __TAURI_INVOKE<Found[]>("find_monitors", undefined, options),
+	/**
+	 * Pairs with a Monitor that was found, and waits for the prompt on it to be
+	 * approved. Pairing again with a paired Monitor replaces the Pairing.
+	 */
+	pairWith: (found: Found, options?: InvokeOptions) => __TAURI_INVOKE<Pairing>("pair_with", { found }, options),
+	/** Pairs with the Monitor at an address that was typed in. */
+	pairAt: (typed: string, options?: InvokeOptions) => __TAURI_INVOKE<Pairing>("pair_at", { typed }, options),
+	/** Forgets the Pairing with a Monitor. */
+	forget: (monitorId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("forget", { monitorId }, options),
 };
 
 /** Events */
 export const events = {
+	deckOpened: makeEvent<DeckOpened, DeckOpened>("deck-opened"),
 	panelShown: makeEvent<PanelShown_Serialize, PanelShown_Deserialize>("panel-shown"),
 };
 
@@ -115,6 +131,25 @@ export type Control_Serialize<T> = {
 	value: T | null,
 };
 
+/**  Sent to the Deck each time it is opened, with the page it is opened at. */
+export type DeckOpened = {
+	page: Page,
+};
+
+/**  Where a Monitor was found. The interface hands it back to pair with it. */
+export type Found = {
+	id: string,
+	name: string,
+	model: string,
+	host: string,
+	ipControlPort: number,
+	deviceInfoPort: number,
+	/**  Whether this computer is paired with it already. */
+	paired: boolean,
+	/**  Whether it is something SammyDeck has not been tried with: a TV. */
+	untested: boolean,
+};
+
 /**
  *  The Input a Monitor is showing, and the ones there are to choose from,
  *  which is none until the Monitor has reported more than one.
@@ -133,6 +168,29 @@ export type Level = {
 	min: number,
 	max: number,
 };
+
+/**  A Monitor this computer is paired with. */
+export type Monitor = {
+	id: string,
+	name: string,
+	model: string,
+	/**  The address it was last reached at. */
+	host: string,
+};
+
+/**  A page of the Deck that can be asked for by name. */
+export type Page = 
+/**  The Monitors, at whichever one the Deck was last on. */
+"monitors" | "addMonitor";
+
+/**  How an attempt at Pairing ended. */
+export type Pairing = { is: "paired"; monitor: Monitor } | 
+/**  Nobody approved the prompt on the Monitor, or somebody declined it. */
+{ is: "notApproved" } | { is: "ipRemoteOff" } | 
+/**  Nothing answered at the address. */
+{ is: "noAnswer" } | { is: "notAMonitor" } | 
+/**  What was typed is not an address. */
+{ is: "notAnAddress" } | { is: "problem"; reason: string };
 
 /**  What the Quick Panel shows, sent each time an open panel has asked the Monitors. */
 export type PanelShown = PanelShown_Serialize | PanelShown_Deserialize;

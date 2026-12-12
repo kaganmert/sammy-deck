@@ -238,7 +238,11 @@ impl PairingStore {
     pub async fn pair(&self, address: Address, wait: Duration) -> Result<PairedMonitor> {
         let client = MonitorClient::new(address.clone(), None)?;
         let info = client.info().await?;
-        let granted = client.request_pairing(wait).await?;
+        let granted = match client.request_pairing(wait).await {
+            // It has just said who it is, so it is there and on this network.
+            Err(Error::Unreachable { host, .. }) => return Err(Error::IpRemoteOff { host }),
+            granted => granted?,
+        };
         let monitor = PairedMonitor {
             id: info.id,
             name: info.name,

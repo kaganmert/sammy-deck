@@ -556,6 +556,43 @@ async fn an_open_panel_shows_the_controls_again_once_the_monitor_says_it_is_on()
 }
 
 #[tokio::test]
+async fn an_open_panel_gains_a_card_when_a_monitor_is_paired_and_loses_it_when_it_is_forgotten() {
+    let (_desk, dir, panel) = desk().await;
+    let panel = Arc::new(panel);
+    let shelf = FakeMonitor::start(monitor_named("Shelf", "uuid:shelf", 40))
+        .await
+        .unwrap();
+    // The Deck pairs and forgets through a store of its own, on the same files.
+    let decks_store = store_in(&dir);
+
+    let (open, mut shown) = opened(&panel);
+    let before = next_answered(&mut shown).await;
+    pair(&decks_store, &shelf).await;
+    let mut with_shelf = next(&mut shown).await;
+    while with_shelf.len() < 2 || with_shelf[1].state == State::Asking {
+        with_shelf = next(&mut shown).await;
+    }
+    decks_store.forget("uuid:shelf").unwrap();
+    let mut without_shelf = next(&mut shown).await;
+    while without_shelf.len() > 1 {
+        without_shelf = next(&mut shown).await;
+    }
+    panel.close();
+    open.await.unwrap();
+
+    let desk_only = vec![card("uuid:desk", "Desk", as_it_starts(25))];
+    assert_eq!(before, desk_only);
+    assert_eq!(
+        with_shelf,
+        vec![
+            card("uuid:desk", "Desk", as_it_starts(25)),
+            card("uuid:shelf", "Shelf", as_it_starts(40)),
+        ]
+    );
+    assert_eq!(without_shelf, desk_only);
+}
+
+#[tokio::test]
 async fn a_closed_panel_asks_nothing_of_the_monitor() {
     let desk = FakeMonitor::start(monitor_named("Desk", "uuid:desk", 25))
         .await

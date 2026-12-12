@@ -1,9 +1,10 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "What the Quick Panel's window may do",
+  "description": "What the windows of the Quick Panel and the Deck may do",
   "windows": [
-    "panel"
+    "panel",
+    "deck"
   ],
   "permissions": [
     "core:default"
