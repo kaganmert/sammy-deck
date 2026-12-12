@@ -12,6 +12,30 @@ Early. What works today is the `sammy` command: finding monitors on the network,
 
 The desktop app has its first pieces. An icon in the macOS menu bar opens the Quick Panel, with a card for each paired monitor: Brightness, volume and mute, the input it is showing, and power. A right click on the icon opens the Deck, a window that finds the monitors on the network, pairs with one, and forgets one. It opens by itself while no monitor is paired. Its Settings page holds the language (English or Turkish) and launch at login. `.scratch/local-monitor-control/spec.md` describes where this is going.
 
+## Install
+
+There is a build for macOS 13 or later, for Apple silicon and Intel, on the [releases page](https://github.com/kaganmert/sammy-deck/releases). It is a pre-release: early, and tried on one model of monitor. There is no Windows build to download yet.
+
+1. Download the `.dmg` of the newest release, open it, and drag SammyDeck to Applications.
+2. Open SammyDeck. macOS refuses the first time, because the app is not signed with an Apple Developer ID. Open **System Settings > Privacy & Security**, scroll down to Security, and click **Open Anyway** next to SammyDeck. On macOS 13 and 14 a right click on the app and **Open** does the same. Or take the mark macOS put on the download off it in a terminal: `xattr -dr com.apple.quarantine /Applications/SammyDeck.app`.
+3. On the monitor, turn on **IP Remote**: Settings > All Settings > Connection > Network > Expert Settings > IP Remote. On some firmware it is under Settings > General > Network > Expert Settings.
+4. SammyDeck is an icon in the menu bar, with no Dock icon. With no monitor paired yet its window, the Deck, opens at Add Monitor: pick your monitor and approve the prompt on it with its remote. After that, a click on the icon opens the Quick Panel.
+
+macOS asks whether SammyDeck may find devices on your local network. It has to: that is the only way it reaches a monitor.
+
+What an unsigned app costs you:
+
+- **The Keychain asks again after every update.** SammyDeck keeps each monitor's access token in your Keychain. macOS asks for your password when SammyDeck reads one, once for each paired monitor, and Always Allow lasts until the next update, since to the Keychain every unsigned build is a different app.
+- **Updates are by hand.** Download the new `.dmg` and replace the app. Switch launch at login off before you move or delete the app.
+
+What does not work yet:
+
+- The Deck shows what a monitor is and lets you forget it, and nothing of what it can do. The Quick Panel has Brightness, volume and mute, input and power; the `sammy` command, built from this repository, reaches the rest.
+- The input can only be changed to inputs SammyDeck has seen that monitor on.
+- The brightness keys and keyboard shortcuts.
+- A monitor that has been off for hours may show as Unreachable instead of Off, and then cannot be turned on from here. Whether that happens is not known yet.
+- Updating from inside the app, and Windows.
+
 ## The `sammy` command
 
 On the monitor, turn on **IP Remote** first: Settings > All Settings > Connection > Network > Expert Settings > IP Remote. On some firmware it is under Settings > General > Network > Expert Settings.
@@ -182,3 +206,12 @@ To work on how the Quick Panel looks without the app at all, run `pnpm dev` and 
 ## Builds
 
 Windows installers cannot be built on macOS. CI (`.github/workflows/ci.yml`) builds a universal macOS bundle and a Windows x64 installer on every push and attaches them to the workflow run. They are unsigned. CI also runs the tests of everything that talks to a monitor on Windows.
+
+### Releasing
+
+The version is in one place, `version` under `[workspace.package]` in `Cargo.toml`; the app, `sammy` and the probe report all say that one.
+
+1. Set the version there, run `cargo check` so that `Cargo.lock` follows, and merge that.
+2. Tag the commit it ended up in with `v` and the version, and push the tag: `git tag v0.1.0-alpha.1 && git push origin v0.1.0-alpha.1`.
+
+`.github/workflows/release.yml` then builds the universal macOS app and publishes it as a GitHub release for the tag, marked as a pre-release when the version has a pre-release part (`-alpha.1`). It refuses a tag that is not the version in `Cargo.toml` (`.github/scripts/release-tag.sh`). The app is signed ad hoc, which is what lets macOS open it at all on Apple silicon; it is not signed with a Developer ID or notarized.

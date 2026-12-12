@@ -61,7 +61,9 @@ jobs:
           - name: Windows x64
             os: windows-latest
             rust-targets: x86_64-pc-windows-msvc
-            args: ""
+            # The setup program only: an .msi cannot carry a version with a
+            # pre-release part that is not a number, such as 0.1.0-alpha.1.
+            args: --bundles nsis
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7

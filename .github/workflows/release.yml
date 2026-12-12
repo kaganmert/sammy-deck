@@ -1,0 +1,53 @@
+name: Release
+
+# Pushing a version tag builds the macOS app and publishes it as a GitHub
+# release for that tag. A version with a pre-release part, such as
+# v0.1.0-alpha.1, makes a release marked as a pre-release.
+#
+# The app is not signed with a Developer ID or notarized. The README says what
+# that means for whoever installs it.
+on:
+  push:
+    tags: ["v*"]
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Release (macOS universal)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      - name: Check that the tag is the app's version
+        id: tag
+        run: .github/scripts/release-tag.sh "$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
+      - run: pnpm install --frozen-lockfile
+      - uses: tauri-apps/tauri-action@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: ${{ github.ref_name }}
+          releaseName: SammyDeck ${{ steps.tag.outputs.version }}
+          releaseBody: |
+            SammyDeck for macOS 13 or later, on Apple silicon and Intel. Download the `.dmg` below.
+
+            This build is not signed with an Apple Developer ID, so macOS will not open it the usual way, and the Keychain asks for permission again after every update. The README says how to open it and what does not work yet: https://github.com/${{ github.repository }}#install
+          prerelease: ${{ steps.tag.outputs.prerelease }}
+          args: --target universal-apple-darwin
+          # Updating from inside the app is not there yet.
+          uploadUpdaterJson: false
+          uploadUpdaterSignatures: false
