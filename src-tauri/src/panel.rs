@@ -7,11 +7,11 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use sammy_deck_core::QuickPanel;
-use tauri::{AppHandle, LogicalSize, Manager, PhysicalPosition, WebviewWindow};
+use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, WebviewWindow};
 use tauri_specta::Event;
 
 use crate::PanelShown;
-use crate::placement::{Area, beside_icon};
+use crate::placement::{Area, beside_icon, display_of};
 
 const LABEL: &str = "panel";
 /// In logical pixels.
@@ -112,16 +112,27 @@ fn place(app: &AppHandle) {
         return;
     };
     // A window that cannot be moved stays where it is, which still shows the panel.
-    let _ = window.set_position(PhysicalPosition::new(x, y));
+    let _ = window.set_position(LogicalPosition::new(x, y));
 }
 
-/// Where a panel `height` logical pixels tall goes, in physical pixels.
+/// Where a panel `height` logical pixels tall goes, in logical pixels.
 fn beside(window: &WebviewWindow, icon: Area, height: f64) -> Option<(f64, f64)> {
-    let display = window
-        .monitor_from_point(icon.x + icon.width / 2.0, icon.y + icon.height / 2.0)
-        .ok()
-        .flatten()
-        .or(window.primary_monitor().ok().flatten())?;
+    // Not `monitor_from_point`: with several Displays it was seen to answer
+    // with another Display than the one the point is on.
+    let displays = window.available_monitors().ok()?;
+    let areas: Vec<Area> = displays
+        .iter()
+        .map(|display| Area {
+            x: f64::from(display.position().x),
+            y: f64::from(display.position().y),
+            width: f64::from(display.size().width),
+            height: f64::from(display.size().height),
+        })
+        .collect();
+    let display = match display_of(icon, &areas) {
+        Some(index) => displays.into_iter().nth(index)?,
+        None => window.primary_monitor().ok().flatten()?,
+    };
     let work_area = display.work_area();
     let usable = Area {
         x: f64::from(work_area.position.x),
@@ -132,13 +143,10 @@ fn beside(window: &WebviewWindow, icon: Area, height: f64) -> Option<(f64, f64)>
     // The size the window is about to have on the Display it is going to, which
     // is not always the size it has now.
     let scale = display.scale_factor();
-    Some(beside_icon(
-        icon,
-        WIDTH * scale,
-        height * scale,
-        usable,
-        GAP * scale,
-    ))
+    let (x, y) = beside_icon(icon, WIDTH * scale, height * scale, usable, GAP * scale);
+    // Said in logical pixels, which mean the same on every Display. Physical
+    // ones would be read at the scale of the Display the window is on now.
+    Some((x / scale, y / scale))
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -154,7 +162,7 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 )]
 mod platform {
     use tauri::window::{Effect, EffectState, EffectsBuilder};
-    use tauri::{AppHandle, LogicalSize, Size, Webview, WebviewUrl};
+    use tauri::{AppHandle, LogicalSize, Manager, Size, Webview, WebviewUrl};
     use tauri_nspanel::{
         CollectionBehavior, ManagerExt, PanelBuilder, PanelLevel, StyleMask, tauri_panel,
     };
@@ -210,7 +218,8 @@ mod platform {
             .corner_radius(CORNER_RADIUS)
             .build()?;
 
-        // A click anywhere else takes the key window away from the panel.
+        // A click anywhere else, or another app coming to the front, takes
+        // the key window away from the panel.
         let events = QuickPanelEvents::new();
         let handle = app.clone();
         events.window_did_resign_key(move |_| super::close(&handle));
@@ -229,7 +238,11 @@ mod platform {
             // The keys go to the interface, which is what closes on Esc. A
             // panel whose interface cannot take them still closes on a click
             // elsewhere.
-            if let Some(window) = panel.to_window() {
+            //
+            // The window is asked of Tauri, never of the panel: the panel's
+            // `to_window` turns it back into an ordinary window for good, and
+            // then nothing here finds it to hide or close it.
+            if let Some(window) = app.get_webview_window(LABEL) {
                 let _ = AsRef::<Webview>::as_ref(&window).set_focus();
             }
         }

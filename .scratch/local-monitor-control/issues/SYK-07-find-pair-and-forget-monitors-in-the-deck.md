@@ -53,6 +53,13 @@ Decisions worth knowing about:
 
 Found in review and fixed: a waiting Pairing vanished from the Deck, and a second one could be started, when the page was changed or the Deck opened again; the hidden Deck searched the network at every launch; any lost connection during Pairing was reported as IP Remote being off; a forget that failed left the sidebar as it was; a search that failed read as one that found nothing; a card whose Monitor ended the Pairing led to a list the Monitor might not be on; the fake Monitor gave its IP Control port up when IP Remote was off, where another test could have taken it; a test could hang instead of failing; the outcome of an attempt was named `Pairing`, which the glossary keeps for the standing permission (now `PairingAttempt`).
 
+Found when the user tried the Quick Panel on three Displays, and fixed here although it is SYK-05's window:
+
+- The panel could not be closed at all: not by a click elsewhere, not by a second click on the icon. Showing it called the panel's `to_window` to give the interface the keys, and that turns the panel back into an ordinary window and takes it out of the list of panels, so nothing found it to hide it afterwards. It had been that way since the Esc fix in SYK-05. Measured after the fix, with a timer standing in for the clicks: open, a second toggle closes it, open again, another app coming to the front closes it.
+- The panel opened in the corner of another Display than the icon's. `monitor_from_point` answered with the wrong Display for a point on the first one; the Display is now found from the areas the Displays report (`display_of`, tested), and the panel is placed in logical pixels. Measured: under the icon, on its Display.
+
+Still not verified there: Esc, a click on another app's window while that app is already in front, and an icon clicked on the second or third Display.
+
 Known and left: the menu has Open Deck and Quit, as this issue asks, and not yet the Check for Updates the spec lists. A typed address is IPv4 or a name; IPv6 is not taken. A connection that cannot be made for another reason than IP Remote (a TLS failure before any answer) is still reported as IP Remote being off. On macOS the fake Monitor with IP Remote off leaves a connection unanswered where Linux refuses it, so those two tests take the three seconds of the connect timeout there. Nothing tests an approval that never comes: the fake Monitor declines at once.
 
 Not verified: everything in the app itself (the menu, the window, each button, Turkish), a real Monitor, and Windows. Pairing with a real Monitor replaces the Pairing in use, so it waits for the user's word.
