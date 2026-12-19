@@ -11,9 +11,9 @@ The release is unsigned. The README says how to open an unsigned app on macOS an
 
 ## Acceptance criteria
 
-- [ ] Pushing a tag `v*` builds the universal macOS app in GitHub Actions and attaches it to a GitHub release for that tag.
-- [ ] A tag with a pre-release part (`-alpha.1`) makes a release marked as a pre-release.
-- [ ] The app's version is the tag's version.
+- [x] Pushing a tag `v*` builds the universal macOS app in GitHub Actions and attaches it to a GitHub release for that tag.
+- [x] A tag with a pre-release part (`-alpha.1`) makes a release marked as a pre-release.
+- [x] The app's version is the tag's version.
 - [x] The README says where to download it, how to open an unsigned app, and what is known not to work yet.
 - [ ] `v0.1.0-alpha.1` is published, installed from the release on a Mac, and controls a real Monitor. The tag is pushed only when the user says so.
 
@@ -57,3 +57,9 @@ Known and left: `tauri-action` attaches the app as a `.tar.gz` next to the `.dmg
 Not known, and only a release will tell: whether the workflow passes at its first run (the build step is CI's; making the release as a draft, attaching to it and publishing it are new); what macOS says, in which words, when the downloaded app is first opened, and whether Open Anyway is where the README says on the user's macOS; whether the permission to reach the local network is asked for and kept by an app signed ad hoc, also across an update; the Intel half of the universal app; whether the Windows setup program builds with this version (the pull request's CI will say).
 
 Not verified: everything the last criterion asks for. Downloading the release, opening it on a Mac and controlling a real Monitor with it is the user's to do.
+
+**`v0.1.0-alpha.1` is published.** The user said to push the tag on 2026-12-12; it is on the commit of `main` this issue was merged in. The workflow passed at its first run, every step: the tag is on `main`, the tag is the app's version, the build, the draft release, and publishing it. The release is at <https://github.com/kaganmert/sammy-deck/releases/tag/v0.1.0-alpha.1>: not a draft, marked as a pre-release, named SammyDeck 0.1.0-alpha.1, with `SammyDeck_0.1.0-alpha.1_universal.dmg` and the same app as a `.tar.gz` attached.
+
+That ticks the first three criteria. The third rests on the step that refuses a tag that is not the version in `Cargo.toml`, on the name the bundler gave the file, and on the local build, whose `Info.plist` said that version; the app in the release was not opened to read its own.
+
+Still open, and the user's to do: download the `.dmg` from the release, open it on a Mac and control a real Monitor with it. That is also what will say what macOS shows when the app is first opened, whether it asks for the local network, and how the Keychain behaves with the tokens `sammy` and the development builds stored.
